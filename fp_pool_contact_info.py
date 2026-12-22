@@ -551,26 +551,37 @@ class TikTokShopCreatorExtractor:
     @classmethod
     def refresh_captcha(cls, page):
         try:
+            has_image = page.query_selector('#captcha-verify-image')
+            has_box = page.query_selector('.captcha_verify_container')
+            if not has_image and not has_box:
+                log_warn("captcha", "当前没有滑块验证码，跳过刷新")
+                return False
             refresh_btn = page.query_selector('a.secsdk_captcha_refresh')
             if refresh_btn:
                 refresh_btn.click(force=True)
             else:
-                page.evaluate('document.querySelector(".secsdk_captcha_refresh")?.click()')
-            page.wait_for_selector('#captcha-verify-image', state='visible', timeout=5000)
+                clicked = page.evaluate('''() => {
+                    const el = document.querySelector(".secsdk_captcha_refresh");
+                    if (!el) return false;
+                    el.click();
+                    return true;
+                }''')
+                if not clicked:
+                    log_warn("captcha", "未找到验证码刷新按钮")
+                    cls.failed += 1
+                    return False
+            page.wait_for_selector('#captcha-verify-image', state='visible', timeout=10000)
             page.wait_for_function('''() => {
                    const img = document.getElementById('captcha-verify-image');
                    return img && img.complete && img.naturalWidth > 0;
-               }''', timeout=5000)
+               }''', timeout=10000)
             log_ok("captcha", "验证码图片已加载")
             time.sleep(0.5)
             cls.failed = 0
             return True
         except Exception as e:
-            msg = f"刷新验证码失败: {e}"
-            log_error("captcha", msg)
+            log_error("captcha", f"刷新验证码失败: {e}")
             cls.failed += 1
-            if cls.failed >= 5:
-                raise Exception(msg)
             return False
 
     @staticmethod
@@ -643,6 +654,9 @@ class TikTokShopCreatorExtractor:
                         else:
                             if not self.refresh_captcha(page):
                                 failed += 1
+                                self._recover_wait_page_load(
+                                    page, failed, "滑块验证码已出现，但验证码图片加载失败"
+                                )
                             time.sleep(2)
                     except Exception as e:
                         log_error("captcha", str(e))
@@ -683,6 +697,7 @@ class TikTokShopCreatorExtractor:
     def _extract_single_url(self, page, url):
         need_clear_fp = True
         success = 0
+        error_5005_hits = 0
         self._open_business_page_if_blank(page, url)
         # 如果登录过期自动登录自动验证码进行验证
         wait_for_manual_login(page, url)
@@ -699,8 +714,14 @@ class TikTokShopCreatorExtractor:
             try:
                 error_locator = page.locator('text="An unexpected error occurred. Please try again.[5005]"')
                 if error_locator.count() > 0:
-                    log_warn("page", "检测到站点错误 [5005]，准备重启浏览器")
-                    # 重启并验证
+                    error_5005_hits += 1
+                    log_warn("page", f"检测到站点错误 [5005] ({error_5005_hits}/10)")
+                    if error_5005_hits >= 10:
+                        log_warn("page", "[5005] 连续 10 次仍未消除，准备退出登录")
+                        self._logout_partner_account(page)
+                        error_5005_hits = 0
+                        time.sleep(10)
+                        continue
                     for attempt in range(3):
                         try:
                             self.restart_browser()
@@ -711,6 +732,7 @@ class TikTokShopCreatorExtractor:
                             if page.locator(
                                     'text="An unexpected error occurred. Please try again.[5005]"').count() == 0:
                                 log_ok("page", "重启完成，[5005] 已消失")
+                                error_5005_hits = 0
                                 break
                             else:
                                 log_warn("page", f"[5005] 仍在，继续重启 ({attempt + 1}/3)")
@@ -719,12 +741,12 @@ class TikTokShopCreatorExtractor:
                             time.sleep(2)
                     else:
                         log_warn("page", "[5005] 连续重启 3 次仍未消除，准备退出登录")
-                        self._logout_partner_account(page)
                         time.sleep(10)
                         continue
                     # 重置状态
                     need_clear_fp = True
                     continue
+                error_5005_hits = 0
             except Exception as e:
                 # 若检查出错，可能页面崩溃，也尝试重启
                 log_error("page", f"检测 [5005] 时异常，准备重启: {e}")

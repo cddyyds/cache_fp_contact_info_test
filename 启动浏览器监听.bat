@@ -22,9 +22,9 @@ set "MAIL_IMAP_HOST=imap.qq.com"
 REM MAIL_IMAP_PORT：IMAP 端口，QQ 邮箱 SSL 一般为 993
 set "MAIL_IMAP_PORT=993"
 REM MAIL_USERNAME：收验证码的邮箱账号
-set "MAIL_USERNAME=1831460619@qq.com"
+set "MAIL_USERNAME=1364752144@qq.com"
 REM MAIL_APP_PASSWORD：邮箱 IMAP 授权码（不是 QQ 登录密码）
-set "MAIL_APP_PASSWORD=hmjgsptwvmqxiifb"
+set "MAIL_APP_PASSWORD=ydyqmvtzzukwhfja"
 REM MAIL_EXPECTED_SENDER：只认这个发件人的验证码邮件
 set "MAIL_EXPECTED_SENDER=partner@email.tiktok.com"
 REM MAIL_SUBJECT_KEYWORD：邮件主题需包含的关键字，用来过滤验证码信
