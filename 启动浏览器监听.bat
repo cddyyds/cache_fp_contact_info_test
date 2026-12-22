@@ -10,7 +10,7 @@ REM ========== TikTok账号配置 ==========
 REM TIKTOK_AUTO_LOGIN_ENABLED：是否启用自动登录。1=启用，其它值=需要手动登录
 set "TIKTOK_AUTO_LOGIN_ENABLED=1"
 REM TIKTOK_USERNAME：TikTok Partner 登录邮箱
-set "TIKTOK_USERNAME=1831460619@qq.com"
+set "TIKTOK_USERNAME=1364752144@qq.com"
 REM TIKTOK_PASSWORD：TikTok Partner 登录密码
 set "TIKTOK_PASSWORD=CDDzooz0310!"
 REM TIKTOK_LOGIN_TIMEOUT：等待登录页元素 / 跳转结果的超时秒数

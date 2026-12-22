@@ -593,21 +593,57 @@ class TikTokShopCreatorExtractor:
     def _logout_partner_account(self, page):
         logout = page.locator('[starling-key="menu_user_log_out"]').first
         try:
-            if logout.count() == 0 or not logout.is_visible():
+            def logout_visible():
+                return logout.count() > 0 and logout.is_visible()
+
+            if not logout_visible():
                 for sel in (
-                    '[class*="userInfo"]:not([class*="MenuItem"])',
-                    '[class*="userAvatar"]',
+                    'button[data-tid="m4b_dropdown_button"]',
+                    'button[data-uid^="headeruserinfo:dropdown.button"]',
+                    '[class*="userInfoDropdownButton"]',
+                    '[starling-key="profile_userinfo_partner_name"]',
+                    ".arco-avatar",
+                    "header .arco-avatar",
                     'header [class*="avatar"]',
+                    "header img",
+                    '[class*="userAvatar"]',
+                    '[class*="UserAvatar"]',
+                    '[class*="headerRight"] [class*="user"]',
+                    '[class*="userInfo"]:not([class*="MenuItem"]):not([class*="userInfoMenu"])',
                 ):
                     trigger = page.locator(sel).first
-                    if trigger.count() > 0 and trigger.is_visible():
-                        trigger.click(timeout=3000)
-                        page.wait_for_timeout(400)
+                    if trigger.count() == 0 or not trigger.is_visible():
+                        continue
+                    trigger.click(timeout=3000)
+                    page.wait_for_timeout(500)
+                    if logout_visible():
                         break
-            logout.wait_for(state="visible", timeout=5000)
-            logout.click()
-            log_ok("login", "已点击登出")
-            page.wait_for_timeout(2000)
+
+            if logout_visible():
+                logout.click()
+                log_ok("login", "已点击登出")
+                page.wait_for_timeout(2000)
+                return
+
+            text_logout = page.get_by_text("登出", exact=True).first
+            if text_logout.count() > 0 and text_logout.is_visible():
+                text_logout.click()
+                log_ok("login", "已点击登出")
+                page.wait_for_timeout(2000)
+                return
+
+            clicked = page.evaluate('''() => {
+                const el = document.querySelector('[starling-key="menu_user_log_out"]');
+                if (!el) return false;
+                el.click();
+                return true;
+            }''')
+            if clicked:
+                log_ok("login", "已通过脚本点击登出")
+                page.wait_for_timeout(2000)
+                return
+
+            log_error("login", "未找到可见的登出入口，请确认右上角用户菜单是否展开")
         except Exception as e:
             log_error("login", f"退出登录失败: {e}")
 
