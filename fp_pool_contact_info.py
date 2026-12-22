@@ -572,6 +572,27 @@ class TikTokShopCreatorExtractor:
         if current_url in ("", "about:blank", "chrome://new-tab-page"):
             page.goto(url, wait_until="domcontentloaded", timeout=16000)
 
+    def _logout_partner_account(self, page):
+        logout = page.locator('[starling-key="menu_user_log_out"]').first
+        try:
+            if logout.count() == 0 or not logout.is_visible():
+                for sel in (
+                    '[class*="userInfo"]:not([class*="MenuItem"])',
+                    '[class*="userAvatar"]',
+                    'header [class*="avatar"]',
+                ):
+                    trigger = page.locator(sel).first
+                    if trigger.count() > 0 and trigger.is_visible():
+                        trigger.click(timeout=3000)
+                        page.wait_for_timeout(400)
+                        break
+            logout.wait_for(state="visible", timeout=5000)
+            logout.click()
+            log_ok("login", "已点击登出")
+            page.wait_for_timeout(2000)
+        except Exception as e:
+            log_error("login", f"退出登录失败: {e}")
+
     def _recover_wait_page_load(self, page, failed, reason):
         # 先判 5 的倍数再判 3，避免 15、30 次只删 Cookie 不重启
         if failed % 5 == 0:
@@ -685,7 +706,8 @@ class TikTokShopCreatorExtractor:
                             log_error("page", f"第 {attempt + 1} 次重启失败: {e}")
                             time.sleep(2)
                     else:
-                        log_warn("page", "[5005] 连续重启 3 次仍未消除，暂停 10 秒")
+                        log_warn("page", "[5005] 连续重启 3 次仍未消除，准备退出登录")
+                        self._logout_partner_account(page)
                         time.sleep(10)
                         continue
                     # 重置状态
