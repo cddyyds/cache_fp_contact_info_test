@@ -1,19 +1,20 @@
 @echo off
-setlocal enabledelayedexpansion
+chcp 65001 >nul
+setlocal EnableDelayedExpansion
 
 :: ===== 请根据实际情况修改以下两个路径 =====
 :: BROWSER_EXE：本机 Chromium/Chrome 可执行文件路径，必须存在才能启动
-set BROWSER_EXE=D:\caidongdong\dome-python\dome-python-tiktok-shop-data-crawl\localserve\cache_fp_contact_info_test\browsers\chromium-1248\chrome-win64\chrome.exe
+set "BROWSER_EXE=D:\caidongdong\dome-python\dome-python-tiktok-shop-data-crawl\localserve\cache_fp_contact_info_test\browsers\chromium-1248\chrome-win64\chrome.exe"
 
 :: DATA_ROOT：浏览器用户数据根目录（登录态、Cookie、指纹都写在这下面）
-set DATA_ROOT=D:\caidongdong\dome-python\dome-python-tiktok-shop-data-crawl\localserve\cache_fp_contact_info_test
+set "DATA_ROOT=D:\caidongdong\dome-python\dome-python-tiktok-shop-data-crawl\localserve\cache_fp_contact_info_test"
 :: ==========================================
 
 :: ========== 与 Python 爬虫对应的环境变量 ==========
 :: TABLE_CACHE_FP：fp 写入的 MySQL 表名；表不存在时由 Python 自动创建
 set "TABLE_CACHE_FP=cache_fp_pool"
 :: HEADLESS：是否无头启动浏览器。1/true=不弹窗口，0/false=显示窗口
-set "HEADLESS=1"
+set "HEADLESS=0"
 :: PROXY：浏览器和接口请求共用的代理，例如 http://127.0.0.1:7890；留空则直连
 set "PROXY=http://127.0.0.1:7890"
 :: DB_HOST：MySQL 主机地址
@@ -31,45 +32,47 @@ set "DB_NAME=python-data-crawl"
 :: ==================================================
 
 :: PORT：Chrome 远程调试端口。不传参数时默认 9336，也可 启动指定端口.bat 9337
-if "%1"=="" (
-    set PORT=9336
+if "%~1"=="" (
+    set "PORT=9336"
 ) else (
-    set PORT=%1
+    set "PORT=%~1"
 )
 :: BROWSER_PORT：给 Python 读的调试端口，与 PORT 保持一致
 set "BROWSER_PORT=%PORT%"
 
 :: USER_DATA_DIR：本次 Chrome 使用的用户目录（固定用 chromium_profile）
-set USER_DATA_DIR=%DATA_ROOT%\chromium_profile
+set "USER_DATA_DIR=%DATA_ROOT%\chromium_profile"
 
-:: 检查浏览器是否存在
 if not exist "%BROWSER_EXE%" (
-    echo 错误：未找到浏览器 %BROWSER_EXE%
-    echo 请检查路径或修改 BROWSER_EXE 变量。
+    echo [ERROR] Chrome not found: %BROWSER_EXE%
     pause
     exit /b 1
 )
 
-:: 启动浏览器，开启远程调试端口
-echo 启动浏览器：%BROWSER_EXE%
-echo 端口：%PORT%
-echo 代理：%PROXY%
-echo 无头：%HEADLESS%
-echo 指纹目录：%USER_DATA_DIR%
+echo BROWSER_EXE=%BROWSER_EXE%
+echo PORT=%PORT%
+echo PROXY=%PROXY%
+echo HEADLESS=%HEADLESS%
+echo USER_DATA_DIR=%USER_DATA_DIR%
 
-:: CHROME_ARGS：传给 Chrome 的启动参数（调试端口 + 用户目录）
-set CHROME_ARGS=--remote-debugging-port=%PORT% --user-data-dir="%USER_DATA_DIR%"
-if not "%PROXY%"=="" (
-    set CHROME_ARGS=!CHROME_ARGS! --proxy-server=%PROXY%
+:: 同一 user-data-dir 已被无头 Chrome 占用时，新进程会附加上去，不会再弹窗口
+echo Killing existing process on port %PORT% ...
+for /f "tokens=5" %%P in ('netstat -ano ^| findstr /R /C:":%PORT% .*LISTENING"') do (
+    echo   taskkill PID=%%P
+    taskkill /F /T /PID %%P >nul 2>&1
 )
-if /I "%HEADLESS%"=="1" (
-    set CHROME_ARGS=!CHROME_ARGS! --headless=new
-)
-if /I "%HEADLESS%"=="true" (
-    set CHROME_ARGS=!CHROME_ARGS! --headless=new
+timeout /t 2 /nobreak >nul
+
+set "EXTRA_ARGS="
+if not "%PROXY%"=="" set "EXTRA_ARGS=!EXTRA_ARGS! --proxy-server=%PROXY%"
+if /I "%HEADLESS%"=="1" set "EXTRA_ARGS=!EXTRA_ARGS! --headless=new"
+if /I "%HEADLESS%"=="true" set "EXTRA_ARGS=!EXTRA_ARGS! --headless=new"
+if /I not "%HEADLESS%"=="1" if /I not "%HEADLESS%"=="true" (
+    set "EXTRA_ARGS=!EXTRA_ARGS! --new-window --start-maximized"
 )
 
-start "" "%BROWSER_EXE%" !CHROME_ARGS!
+:: start 的第一个引号参数是窗口标题，必须单独写
+start "" "%BROWSER_EXE%" --remote-debugging-port=%PORT% --user-data-dir="%USER_DATA_DIR%" !EXTRA_ARGS!
 
-echo 浏览器已启动，可通过 http://localhost:%PORT% 连接调试。
+echo Chrome started: http://localhost:%PORT%
 pause

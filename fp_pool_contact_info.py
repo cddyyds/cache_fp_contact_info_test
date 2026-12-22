@@ -340,11 +340,18 @@ class TikTokShopCreatorExtractor:
 
         if self.headless:
             cmd.append('--headless=new')
+        else:
+            cmd.append('--new-window')
+            cmd.append('--start-maximized')
         creationflags = 0
         if sys.platform == 'win32':
-            creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+            # DETACHED_PROCESS 在有界面模式下经常不弹窗口，看起来像没启动
+            if self.headless:
+                creationflags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+            else:
+                creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
-            creationflags = subprocess.DETACHED_PROCESS
+            creationflags = 0
 
         self.browser_process = subprocess.Popen(
             cmd,
@@ -619,7 +626,11 @@ class TikTokShopCreatorExtractor:
             try:
                 # 检查页面是否包含 "Verify to continue:"
                 has_string = page.evaluate('''() => {
-                    return document.body.innerText.includes('Verify to continue:');
+                    const body = document.body;
+                    if (!body) {
+                        return false;
+                    }
+                    return body.innerText.includes('Verify to continue:');
                 }''')
                 if has_string:
                     try:

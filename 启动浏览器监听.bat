@@ -10,7 +10,7 @@ REM ========== TikTok账号配置 ==========
 REM TIKTOK_AUTO_LOGIN_ENABLED：是否启用自动登录。1=启用，其它值=需要手动登录
 set "TIKTOK_AUTO_LOGIN_ENABLED=1"
 REM TIKTOK_USERNAME：TikTok Partner 登录邮箱
-set "TIKTOK_USERNAME=1364752144@qq.com"
+set "TIKTOK_USERNAME=1831460619@qq.com"
 REM TIKTOK_PASSWORD：TikTok Partner 登录密码
 set "TIKTOK_PASSWORD=CDDzooz0310!"
 REM TIKTOK_LOGIN_TIMEOUT：等待登录页元素 / 跳转结果的超时秒数
@@ -22,9 +22,9 @@ set "MAIL_IMAP_HOST=imap.qq.com"
 REM MAIL_IMAP_PORT：IMAP 端口，QQ 邮箱 SSL 一般为 993
 set "MAIL_IMAP_PORT=993"
 REM MAIL_USERNAME：收验证码的邮箱账号
-set "MAIL_USERNAME=1364752144@qq.com"
+set "MAIL_USERNAME=1831460619@qq.com"
 REM MAIL_APP_PASSWORD：邮箱 IMAP 授权码（不是 QQ 登录密码）
-set "MAIL_APP_PASSWORD=ydyqmvtzzukwhfja"
+set "MAIL_APP_PASSWORD=hmjgsptwvmqxiifb"
 REM MAIL_EXPECTED_SENDER：只认这个发件人的验证码邮件
 set "MAIL_EXPECTED_SENDER=partner@email.tiktok.com"
 REM MAIL_SUBJECT_KEYWORD：邮件主题需包含的关键字，用来过滤验证码信
@@ -64,6 +64,15 @@ if not exist ".venv\Scripts\python.exe" (
     pause
     exit /b 1
 )
+
+REM 先杀掉占用 BROWSER_PORT 的旧 Chrome，避免无头进程占着同一用户目录导致不弹窗
+echo Killing existing process on port %BROWSER_PORT% ...
+for /f "tokens=5" %%P in ('netstat -ano ^| findstr /R /C:":%BROWSER_PORT% .*LISTENING"') do (
+    echo   taskkill PID=%%P
+    taskkill /F /T /PID %%P >nul 2>&1
+)
+timeout /t 2 /nobreak >nul
+
 REM ========== 启动Python程序 ==========
 ".venv\Scripts\python.exe" "localserve\cache_fp_contact_info_test\fp_pool_contact_info.py"
 endlocal
