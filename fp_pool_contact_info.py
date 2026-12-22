@@ -691,6 +691,7 @@ class TikTokShopCreatorExtractor:
         except:
             pass
         while True:
+            page = self._ensure_browser_and_page()
             self._open_business_page_if_blank(page, url)
             # 如果登录过期自动登录自动验证码进行验证
             wait_for_manual_login(page, url)
@@ -746,6 +747,7 @@ class TikTokShopCreatorExtractor:
             if distance_raw is None:
                 if not self.refresh_captcha(page):
                     self.restart_browser()
+                    page = self._ensure_browser_and_page()
                 need_clear_fp = True
                 log_warn("captcha", "未识别到缺口距离，刷新验证码")
             else:
@@ -769,6 +771,7 @@ class TikTokShopCreatorExtractor:
                     elif _ == 7:
                         if not self.refresh_captcha(page):
                             self.restart_browser()
+                            page = self._ensure_browser_and_page()
 
             if success > 10:
                 log_info("task", "本轮已采集超过 10 条，暂停提取")
