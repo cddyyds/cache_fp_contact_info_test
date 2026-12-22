@@ -11,6 +11,7 @@ from email import policy
 from email.utils import parseaddr
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
+
 LOGIN_HOST = "partner-sso.tiktok.com"
 PARTNER_HOST = "partner.tiktokshop.com"
 # 根据提供的 HTML 选用固定选择器，避开动态生成的类名后缀。
@@ -49,14 +50,20 @@ def log_error(tag, msg):
 
 class LoginError(RuntimeError):
     pass
+
+
 class ManualVerificationRequired(LoginError):
     pass
+
+
 def _required(name):
     """读取必填环境变量并去除首尾空白，缺失或为空时抛出登录异常。"""
     value = os.getenv(name, "").strip()
     if not value:
         raise LoginError(f"缺少配置项: {name}")
     return value
+
+
 def _positive_int(name, default):
     """读取正整数配置，未设置时使用默认值，格式错误或小于 1 时抛出登录异常。"""
     try:
@@ -66,6 +73,8 @@ def _positive_int(name, default):
         return value
     except ValueError:
         raise LoginError(f"配置项 {name} 必须为正整数") from None
+
+
 def _origin(url):
     """返回 HTTPS URL 的主机名，含用户凭据或使用非默认 HTTPS 端口时返回 None。"""
     parsed = urlsplit(url)
@@ -74,14 +83,19 @@ def _origin(url):
     if parsed.port not in (None, 443):
         return None
     return parsed.hostname
+
+
 class _TextParser(HTMLParser):
     def __init__(self):
         """初始化 HTML 文本解析器，并创建用于收集文本片段的列表。"""
         super().__init__(convert_charrefs=True)
         self.chunks = []
+
     def handle_data(self, data):
         """收集 HTML 解析器回调传入的文本片段。"""
         self.chunks.append(data)
+
+
 def _message_text(message):
     """提取邮件正文，优先使用纯文本，HTML 正文则转换为纯文本。"""
     part = message.get_body(preferencelist=("plain", "html"))
@@ -93,6 +107,8 @@ def _message_text(message):
         parser.feed(content)
         return " ".join(parser.chunks)
     return content
+
+
 class EmailService:
     def __init__(self):
         """读取 IMAP 连接与邮件筛选配置，并编译验证码匹配规则。"""
@@ -109,6 +125,7 @@ class EmailService:
             )
         except re.error:
             raise LoginError("MAIL_CODE_PATTERN 不是有效的正则表达式") from None
+
     def __enter__(self):
         """建立 TLS 加密的 IMAP 连接，以只读模式打开收件箱并返回邮箱服务实例。"""
         try:
@@ -125,6 +142,7 @@ class EmailService:
         except Exception:
             self.__exit__(None, None, None)
             raise LoginError("IMAP 登录失败，请检查服务器及邮箱授权配置") from None
+
     def __exit__(self, *_):
         """退出 IMAP 会话并清除连接引用，忽略退出过程中发生的异常。"""
         if self.client is not None:
@@ -133,12 +151,14 @@ class EmailService:
             except Exception:
                 pass
             self.client = None
+
     def latest_uid(self):
         """返回收件箱中最大的邮件 UID，收件箱为空时返回 0。"""
         status, data = self.client.uid("search", None, "ALL")
         if status != "OK":
             raise LoginError("读取邮箱 UID 失败")
         return max((int(uid) for uid in data[0].split()), default=0)
+
     def wait_for_code(self, last_uid, check_page, deadline):
         """在截止时间前检查页面状态并轮询新增邮件，按发件人和主题筛选后返回唯一匹配的验证码。"""
         seen = set()
@@ -175,6 +195,8 @@ class EmailService:
                 seen.add(uid)
             time.sleep(min(poll, max(0, deadline - time.monotonic())))
         raise LoginError("等待邮箱验证码超时")
+
+
 def _visible(page, selector):
     """判断选择器是否匹配一个可见元素，有多个可见匹配时抛出登录异常。"""
     if not selector:
@@ -185,6 +207,8 @@ def _visible(page, selector):
     if len(visible) > 1:
         raise LoginError("登录页面元素定位不唯一，请重新录制定位器")
     return bool(visible)
+
+
 def _element(page, selector):
     """返回选择器匹配的唯一可见元素，找不到或匹配多个时抛出登录异常。"""
     matches = page.locator(selector)
@@ -192,6 +216,8 @@ def _element(page, selector):
     if len(visible) != 1:
         raise LoginError("无法唯一定位登录页面元素")
     return visible[0]
+
+
 # def _check_human_verification(page):
 #     selectors = (
 #         "#captcha-verify-image",
@@ -238,6 +264,8 @@ def _check_human_verification(page, timeout=120):
         if time.monotonic() >= deadline:
             raise ManualVerificationRequired("等待人工验证超时")
         page.wait_for_timeout(1000)
+
+
 def _check_login_origin(page):
     """确认当前页面位于 TikTok 官方登录域名，域名或协议不符时抛出登录异常。"""
     page_url = page.url
@@ -250,6 +278,8 @@ def _check_login_origin(page):
             f"预期协议和主机：https://{LOGIN_HOST}）"
         )
     # _check_human_verification(page)
+
+
 def _signed_in(page, target_url):
     """根据当前域名、目标路径或首页路径，以及密码框的可见性判断登录状态。"""
     # 单点登录完成后可能跳转到 /home，而非请求的业务页面。
@@ -258,10 +288,14 @@ def _signed_in(page, target_url):
     path = urlsplit(page.url).path.rstrip("/")
     target = urlsplit(target_url).path.rstrip("/")
     return path in (target, "/home") and not _visible(page, PASSWORD_SELECTOR)
+
+
 def _has_text(page, text):
     """判断页面上是否有可见元素精确匹配指定文本。"""
     locator = page.get_by_text(text, exact=True)
     return any(locator.nth(i).is_visible() for i in range(locator.count()))
+
+
 def _check_login_error(page):
     """检查验证码错误及通用登录错误提示，发现可见错误时抛出登录异常。"""
     if _has_text(page, OTP_ERROR_TEXT):
@@ -269,6 +303,8 @@ def _check_login_error(page):
     errors = page.locator(".arco-message-wrapper-top .arco-message-error")
     if any(errors.nth(i).is_visible() for i in range(errors.count())):
         raise LoginError("登录页面显示错误提示，本次登录已停止")
+
+
 def _wait_state(page, target_url, timeout, expect_otp):
     """在指定时间内等待登录成功或预期的验证码输入框，同时检查域名和错误提示。"""
     # 仅在本次登录的等待时限内检查页面元素。
@@ -292,6 +328,8 @@ def _wait_state(page, target_url, timeout, expect_otp):
     if success_notice:
         raise LoginError("页面提示登录成功，但未确认跳转到 TikTok Partner")
     raise LoginError("等待登录弹窗或成功页面超时")
+
+
 def _fill_secret(page, selector, value):
     """在确认官方登录域名后填写敏感信息，并隐藏可能包含敏感值的底层异常。"""
     # 填写失败时隐藏可能包含凭据的底层异常。
@@ -302,12 +340,16 @@ def _fill_secret(page, selector, value):
         raise
     except Exception:
         raise LoginError("登录输入框填写失败，请检查页面元素") from None
+
+
 def _verify_mailbox(page, mailbox):
     """核对验证弹窗显示的收件地址与配置邮箱，无法确认匹配时要求人工处理。"""
     note = _element(page, VERIFY_EMAIL_NOTE_SELECTOR).inner_text()
     addresses = re.findall(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", note)
     if mailbox.username.casefold() not in {address.casefold() for address in addresses}:
         raise ManualVerificationRequired("验证弹窗中的收件邮箱与配置不一致或无法确认，请人工处理")
+
+
 def ensure_authorized_login(page, url):
     """复用传入的页面确认登录状态，在启用自动登录时串行执行登录并限制失败后的重试频率。"""
     global _LAST_FAILURE
@@ -353,6 +395,8 @@ def ensure_authorized_login(page, url):
         log_ok("login", "已确认登录成功")
     finally:
         _LOCK.release()
+
+
 def _perform_login(page, url):
     """提交账号凭据，按页面状态完成邮件验证码验证，并确认登录结果。"""
     _check_login_origin(page)
@@ -392,5 +436,7 @@ def _perform_login(page, url):
         _check_login_origin(page)
         verify.click(timeout=timeout * 1000)
         _wait_state(page, url, timeout, expect_otp=False)
+
+
 # 保留旧的导入名称，遇到需要人工处理的安全验证时抛出异常。
 wait_for_manual_login = ensure_authorized_login
