@@ -435,7 +435,7 @@ class TikTokShopCreatorExtractor:
         """
         try:
             self.mysql_fish.execute(sql, (fp,))
-            log_ok("fp", f"已写入 {TABLE_CACHE_FP}  fp={fp}")
+            log_ok("fp", f"已直接写入表 {TABLE_CACHE_FP}  fp={fp}")
         except Exception as e:
             try:
                 requests.post(
@@ -444,6 +444,7 @@ class TikTokShopCreatorExtractor:
                     proxies=HTTP_PROXIES,
                     timeout=60,
                 )
+                log_ok("fp", f"已通过接口兜底的方式写入表 {TABLE_CACHE_FP}  fp={fp}")
             except Exception as e:
                 log_error("fp", f"接口兜底写入失败: {e}")
 
