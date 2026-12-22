@@ -2,21 +2,44 @@
 setlocal enabledelayedexpansion
 
 :: ===== 请根据实际情况修改以下两个路径 =====
-:: 浏览器可执行文件（若 browsers 下有 chrome.exe 或 msedge.exe）
+:: BROWSER_EXE：本机 Chromium/Chrome 可执行文件路径，必须存在才能启动
 set BROWSER_EXE=D:\caidongdong\dome-python\dome-python-tiktok-shop-data-crawl\localserve\cache_fp_contact_info_test\browsers\chromium-1248\chrome-win64\chrome.exe
 
-:: 用户数据根目录（指纹存放位置）
+:: DATA_ROOT：浏览器用户数据根目录（登录态、Cookie、指纹都写在这下面）
 set DATA_ROOT=D:\caidongdong\dome-python\dome-python-tiktok-shop-data-crawl\localserve\cache_fp_contact_info_test
 :: ==========================================
 
-:: 端口号：默认 9335，也可通过命令行参数指定
+:: ========== 与 Python 爬虫对应的环境变量 ==========
+:: TABLE_CACHE_FP：fp 写入的 MySQL 表名；表不存在时由 Python 自动创建
+set "TABLE_CACHE_FP=cache_fp_pool"
+:: HEADLESS：是否无头启动浏览器。1/true=不弹窗口，0/false=显示窗口
+set "HEADLESS=1"
+:: PROXY：浏览器和接口请求共用的代理，例如 http://127.0.0.1:7890；留空则直连
+set "PROXY=http://127.0.0.1:7890"
+:: DB_HOST：MySQL 主机地址
+set "DB_HOST=rm-7xvni6y47225yc3q2go.mysql.rds.aliyuncs.com"
+:: DB_PORT：MySQL 端口
+set "DB_PORT=3306"
+:: DB_USER：MySQL 用户名
+set "DB_USER=crm_user"
+:: DB_PASSWORD：MySQL 密码
+set "DB_PASSWORD=EEsGVsCkWFhKa8S"
+:: DB_CHARSET：MySQL 字符集
+set "DB_CHARSET=utf8mb4"
+:: DB_NAME：MySQL 数据库名
+set "DB_NAME=python-data-crawl"
+:: ==================================================
+
+:: PORT：Chrome 远程调试端口。不传参数时默认 9336，也可 启动指定端口.bat 9337
 if "%1"=="" (
     set PORT=9336
 ) else (
     set PORT=%1
 )
+:: BROWSER_PORT：给 Python 读的调试端口，与 PORT 保持一致
+set "BROWSER_PORT=%PORT%"
 
-:: 每个端口独立数据目录，形成不同“指纹”
+:: USER_DATA_DIR：本次 Chrome 使用的用户目录（固定用 chromium_profile）
 set USER_DATA_DIR=%DATA_ROOT%\chromium_profile
 
 :: 检查浏览器是否存在
@@ -30,8 +53,23 @@ if not exist "%BROWSER_EXE%" (
 :: 启动浏览器，开启远程调试端口
 echo 启动浏览器：%BROWSER_EXE%
 echo 端口：%PORT%
+echo 代理：%PROXY%
+echo 无头：%HEADLESS%
 echo 指纹目录：%USER_DATA_DIR%
-start "" "%BROWSER_EXE%" --remote-debugging-port=%PORT% --user-data-dir="%USER_DATA_DIR%"
+
+:: CHROME_ARGS：传给 Chrome 的启动参数（调试端口 + 用户目录）
+set CHROME_ARGS=--remote-debugging-port=%PORT% --user-data-dir="%USER_DATA_DIR%"
+if not "%PROXY%"=="" (
+    set CHROME_ARGS=!CHROME_ARGS! --proxy-server=%PROXY%
+)
+if /I "%HEADLESS%"=="1" (
+    set CHROME_ARGS=!CHROME_ARGS! --headless=new
+)
+if /I "%HEADLESS%"=="true" (
+    set CHROME_ARGS=!CHROME_ARGS! --headless=new
+)
+
+start "" "%BROWSER_EXE%" !CHROME_ARGS!
 
 echo 浏览器已启动，可通过 http://localhost:%PORT% 连接调试。
 pause

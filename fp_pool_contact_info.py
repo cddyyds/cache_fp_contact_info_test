@@ -1,5 +1,4 @@
 # -*- coding: utf-8 -*-
-import multiprocessing
 import time
 import os
 import sys
@@ -11,13 +10,9 @@ import socket
 import shutil
 from pathlib import Path
 import ctypes
-
-import asyncio
 import psutil
 import gc
 import signal
-import re
-
 import pymysql
 import requests
 from pymysql.cursors import DictCursor
@@ -25,20 +20,64 @@ from patchright.sync_api import sync_playwright
 from PIL import Image
 import numpy as np
 from captcha_recognizer.slider import Slider
-from datetime import datetime, timedelta
 from session_login import wait_for_manual_login
 
 
-TABLE_CACHE_FP = "cache_fp_pool_contact_info"
-TABLE_CACHE_FP2 = "cache_fp_pool"
+def _env(name, default=""):
+    value = os.getenv(name)
+    if value is None or not str(value).strip():
+        return default
+    return str(value).strip()
+
+
+def _env_int(name, default):
+    value = _env(name, "")
+    if not value:
+        return default
+    return int(value)
+
+
+def _env_bool(name, default=False):
+    value = os.getenv(name)
+    if value is None or not str(value).strip():
+        return default
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+TABLE_CACHE_FP = _env("TABLE_CACHE_FP", "cache_fp_pool")
+HEADLESS = _env_bool("HEADLESS", True)
+PROXY = _env("PROXY", "http://127.0.0.1:7890") or None
+BROWSER_PORT = _env_int("BROWSER_PORT", _env_int("PORT", 9336))
+HTTP_PROXIES = {"http": PROXY, "https": PROXY} if PROXY else None
 ONLINE_DB = {
-    "host": "rm-7xvni6y47225yc3q2go.mysql.rds.aliyuncs.com",
-    "port": 3306,
-    "user": "crm_user",
-    "password": "EEsGVsCkWFhKa8S",
-    "charset": "utf8mb4",
-    "database": "python-data-crawl",
+    "host": _env("DB_HOST", "rm-7xvni6y47225yc3q2go.mysql.rds.aliyuncs.com"),
+    "port": _env_int("DB_PORT", 3306),
+    "user": _env("DB_USER", "crm_user"),
+    "password": _env("DB_PASSWORD", "EEsGVsCkWFhKa8S"),
+    "charset": _env("DB_CHARSET", "utf8mb4"),
+    "database": _env("DB_NAME", "python-data-crawl"),
 }
+
+
+def log(level, tag, msg):
+    ts = time.strftime("%H:%M:%S")
+    print(f"[{ts}] {level:<5} {tag:<8} {msg}", flush=True)
+
+
+def log_info(tag, msg):
+    log("INFO", tag, msg)
+
+
+def log_ok(tag, msg):
+    log("OK", tag, msg)
+
+
+def log_warn(tag, msg):
+    log("WARN", tag, msg)
+
+
+def log_error(tag, msg):
+    log("ERROR", tag, msg)
 
 
 # ========== 路径处理 ==========
@@ -78,12 +117,12 @@ def ensure_browser_installed():
         )
         if result.returncode == 0 and "chromium" in result.stdout.lower():
             if _get_chromium_path() is not None:
-                print("✅ Chromium 浏览器已安装")
+                log_ok("browser", "Chromium 已就绪")
                 return True
     except Exception:
         pass
 
-    print("⚠️ 未检测到 Chromium 浏览器，开始自动安装（可能需要几分钟）...")
+    log_warn("browser", "未检测到 Chromium，开始安装（可能需要几分钟）")
     try:
         subprocess.run(
             [sys.executable, "-m", "patchright", "install", "chromium"],
@@ -91,13 +130,13 @@ def ensure_browser_installed():
             env=os.environ.copy()
         )
         if _get_chromium_path() is not None:
-            print("✅ Chromium 浏览器安装完成")
+            log_ok("browser", "Chromium 安装完成")
             return True
         else:
-            print("❌ 安装完成但未能找到可执行文件，请检查环境")
+            log_error("browser", "安装完成但未找到 chrome.exe，请检查 browsers 目录")
             return False
     except subprocess.CalledProcessError as e:
-        print(f"❌ 浏览器安装失败: {e}")
+        log_error("browser", f"Chromium 安装失败: {e}")
         return False
 
 
@@ -143,7 +182,7 @@ class CaptchaHandler:
                 page.wait_for_selector(loading, state='hidden', timeout=timeout * 1000)
             return True
         except Exception as e:
-            print(f"Err wait_for_captcha_ready {e}")
+            log_error("captcha", f"等待验证码就绪失败: {e}")
             return False
 
     def get_slider_distance(self, page):
@@ -186,12 +225,13 @@ class CaptchaHandler:
                 return box_rect[0]
             return None
         except Exception as e:
-            print(f"Err get_slider_distance {e}")
+            log_error("captcha", f"识别滑块缺口失败: {e}")
             return None
 
 
 class TikTokShopCreatorExtractor:
     failed = 0
+
     def __init__(self, headless=False, max_retry=20, distance_offset=-6, proxy=None, browser_port=9337):
         self.headless = headless
         self.max_retry = max_retry
@@ -231,7 +271,7 @@ class TikTokShopCreatorExtractor:
                 for pid in pids:
                     try:
                         subprocess.run(['taskkill', '/F', '/PID', str(pid)], check=False)
-                        print(f"已杀死占用端口 {port} 的进程 PID: {pid}")
+                        log_info("port", f"已释放端口 {port}，结束进程 PID={pid}")
                     except:
                         pass
             else:
@@ -244,11 +284,11 @@ class TikTokShopCreatorExtractor:
                 for pid in pids:
                     try:
                         os.kill(int(pid), signal.SIGKILL)
-                        print(f"已杀死占用端口 {port} 的进程 PID: {pid}")
+                        log_info("port", f"已释放端口 {port}，结束进程 PID={pid}")
                     except:
                         pass
         except Exception as e:
-            print(f"清理端口失败: {e}")
+            log_error("port", f"清理端口失败: {e}")
 
     # ---------- 启动浏览器（先清理端口） ----------
     def _launch_browser(self):
@@ -325,14 +365,15 @@ class TikTokShopCreatorExtractor:
             time.sleep(0.5)
         return False
 
-    def _connect_to_browser(self):
+    def _connect_to_browser(self, quiet=False):
         if self.playwright is None:
             self.playwright = sync_playwright().start()
         try:
             self.browser = self.playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{self.browser_port}')
             return True
         except Exception as e:
-            print(f"连接浏览器失败: {e}")
+            if not quiet:
+                log_error("browser", f"CDP 连接失败 {self.browser_port}: {e}")
             return False
 
     def _ensure_browser_and_page(self):
@@ -350,7 +391,8 @@ class TikTokShopCreatorExtractor:
             self._page = page
             return page
 
-        if not self._connect_to_browser():
+        if not self._connect_to_browser(quiet=True):
+            log_info("browser", f"端口 {self.browser_port} 空闲，正在启动 Chromium")
             if not self._launch_browser():
                 raise RuntimeError("无法启动浏览器")
             time.sleep(2)
@@ -367,7 +409,7 @@ class TikTokShopCreatorExtractor:
 
     def get_fp(self, target_cookie):
         fp = target_cookie.get('value')
-        print(f"[Cookie] 已获取 s_v_web_id = {fp}")
+        log_ok("cookie", f"已获取 s_v_web_id = {fp}")
         return fp
 
     def delete_fp(self, page, target_cookie):
@@ -379,12 +421,11 @@ class TikTokShopCreatorExtractor:
                 'path': target_cookie.get('path', '/'),
                 'expires': 0
             }])
-            print("[Cookie] s_v_web_id 已删除")
+            log_info("cookie", "已清除 s_v_web_id")
         else:
-            print("[Cookie] 未找到 s_v_web_id")
+            log_warn("cookie", "未找到 s_v_web_id")
 
     def _save_fp_to_db(self, fp):
-        proxy = {'http': 'http://192.168.110.54:9965', 'https': 'http://192.168.110.54:9965'}
         if not fp:
             return
         sql = f"""
@@ -394,33 +435,17 @@ class TikTokShopCreatorExtractor:
         """
         try:
             self.mysql_fish.execute(sql, (fp,))
-            print(f"[FP] 已存储 fp: {fp}")
+            log_ok("fp", f"已写入 {TABLE_CACHE_FP}  fp={fp}")
         except Exception as e:
             try:
-                requests.post("https://datacrawl.domehappy.com/plugin_search_keyword/save_fp",json={
-                    'fp': fp,
-                    'region': 'TH',
-                },proxies=proxy,timeout=60)
+                requests.post(
+                    "https://datacrawl.domehappy.com/plugin_search_keyword/save_fp_active",
+                    json={'fp': fp, 'region': 'TH'},
+                    proxies=HTTP_PROXIES,
+                    timeout=60,
+                )
             except Exception as e:
-                print(f"[FP] save_fp 存储失败: {e}")
-        if not fp:
-            return
-        sql = f"""
-            INSERT INTO {TABLE_CACHE_FP2} (fp, region, status)
-            VALUES (%s, 'TH', 1)
-            ON DUPLICATE KEY UPDATE region = 'TH', status = 1, update_time = NOW()
-        """
-        try:
-            self.mysql_fish.execute(sql, (fp,))
-            print(f"[FP] 已存储 fp: {fp}")
-        except Exception as e:
-            try:
-                requests.post("https://datacrawl.domehappy.com/plugin_search_keyword/save_fp_active",json={
-                    'fp': fp,
-                    'region': 'TH',
-                },proxies=proxy,timeout=60)
-            except Exception as e:
-                print(f"[FP] save_fp_active 存储失败: {e}")
+                log_error("fp", f"接口兜底写入失败: {e}")
 
     @staticmethod
     def generate_human_track(distance, target_duration=1.6):
@@ -506,7 +531,8 @@ class TikTokShopCreatorExtractor:
     @staticmethod
     def is_captcha_success(page):
         try:
-            if page.query_selector('.captcha_verify_message-success') and page.query_selector('.captcha_verify_message-success').is_visible():
+            if page.query_selector('.captcha_verify_message-success') and page.query_selector(
+                    '.captcha_verify_message-success').is_visible():
                 return True
             if not page.query_selector('.captcha_verify_container'):
                 return True
@@ -515,7 +541,7 @@ class TikTokShopCreatorExtractor:
         return False
 
     @classmethod
-    def refresh_captcha(cls,page):
+    def refresh_captcha(cls, page):
         try:
             refresh_btn = page.query_selector('a.secsdk_captcha_refresh')
             if refresh_btn:
@@ -527,13 +553,13 @@ class TikTokShopCreatorExtractor:
                    const img = document.getElementById('captcha-verify-image');
                    return img && img.complete && img.naturalWidth > 0;
                }''', timeout=5000)
-            print("新验证码图片已加载")
+            log_ok("captcha", "验证码图片已加载")
             time.sleep(0.5)
             cls.failed = 0
             return True
         except Exception as e:
             msg = f"刷新验证码失败: {e}"
-            print('wait_for_selector' in msg,msg)
+            log_error("captcha", msg)
             cls.failed += 1
             if cls.failed >= 5:
                 raise Exception(msg)
@@ -543,15 +569,30 @@ class TikTokShopCreatorExtractor:
     def _open_business_page_if_blank(page, url):
         current_url = (page.url or "").rstrip("/")
         if current_url in ("", "about:blank", "chrome://new-tab-page"):
-            page.goto(url, wait_until="domcontentloaded", timeout=12000)
+            page.goto(url, wait_until="domcontentloaded", timeout=16000)
+
+    def _recover_wait_page_load(self, page, failed, reason):
+        # 先判 5 的倍数再判 3，避免 15、30 次只删 Cookie 不重启
+        if failed % 5 == 0:
+            log_warn("recover", f"{reason} | 连续 {failed} 次，准备重启浏览器")
+            self.restart_browser()
+            return
+        if failed % 3 == 0:
+            cookie = self.get_target_cookie(page)
+            if cookie:
+                log_warn("recover", f"{reason} | 连续 {failed} 次，清除 Cookie s_v_web_id")
+                self.delete_fp(page, target_cookie=cookie)
+            else:
+                log_warn("recover", f"{reason} | 连续 {failed} 次，未找到 Cookie s_v_web_id")
 
     def wait_page_load(self, url):
-        failed = 1
+        failed = 0
         while True:
 
             # 每次循环都获取最新的有效页面
             page = self._ensure_browser_and_page()
             self._open_business_page_if_blank(page, url)
+            # 如果登录过期自动登录自动验证码进行验证
             wait_for_manual_login(page, url)
             try:
                 # 检查页面是否包含 "Verify to continue:"
@@ -565,60 +606,66 @@ class TikTokShopCreatorExtractor:
                             return img && img.complete && img.naturalWidth > 0;
                         }''')
                         if has_image_loaded:
-                            return page   # 成功返回
+                            return page  # 成功返回
                         else:
                             if not self.refresh_captcha(page):
                                 failed += 1
                             time.sleep(2)
                     except Exception as e:
-                        print(e)
-                        # 刷新验证码或检查图片时出错，重启浏览器
-                        # self.restart_browser()
+                        log_error("captcha", str(e))
                         failed += 1
-                        if failed % 3 == 0:
-                            cookie = self.get_target_cookie(page)
-                            if cookie:
-                                self.delete_fp(page, target_cookie=cookie)
-                        elif failed % 5 == 0:
-                            self.restart_browser()
+                        self._recover_wait_page_load(
+                            page, failed, "滑块验证码已出现，但验证码图片加载失败"
+                        )
                         continue
                 else:
                     try:
-                        page.goto(url, wait_until="networkidle", timeout=12000)
+                        page.goto(url, wait_until="networkidle", timeout=16000)
                     except Exception as e:
-                        print(f"导航失败: {e}")
-                        failed+=1
-                        if failed % 3 == 0:
-                            cookie = self.get_target_cookie(page)
-                            if cookie:
-                                self.delete_fp(page, target_cookie=cookie)
-                        elif failed % 5 == 0:
-                            self.restart_browser()
+                        failed += 1
+                        self._recover_wait_page_load(
+                            page, failed, "页面仍未出现滑块验证码"
+                        )
                         continue
             except Exception as e:
-                print('wait_page_load 异常:', e)
+                log_error("page", f"wait_page_load 异常: {e}")
                 time.sleep(2)
                 self.restart_browser()
                 # 继续循环，重新获取 page
                 continue
 
-    # ---------- 核心提取（含错误检测与稳健恢复） ----------
+    # -------------- 核心提取（含错误检测与稳健恢复） --------------
+    #     库存不足
+    #        → extract_from_url(创作者页)
+    #        → 确保浏览器和页面存在
+    #        → 循环：
+    #             处理 5005 错误
+    #             清掉旧 fp
+    #             等到验证码图出来
+    #             识别缺口 → 拖滑块
+    #             成功则把s_v_web_id写入数据库
+    #             满 10+ 个就停
+    #        → 关掉这一轮page / context
+    # -------------- 核心提取（含错误检测与稳健恢复） --------------
     def _extract_single_url(self, page, url):
         need_clear_fp = True
         success = 0
         self._open_business_page_if_blank(page, url)
+        # 如果登录过期自动登录自动验证码进行验证
         wait_for_manual_login(page, url)
         try:
             page.goto(url, wait_until="networkidle", timeout=16000)
-        except:pass
+        except:
+            pass
         while True:
             self._open_business_page_if_blank(page, url)
+            # 如果登录过期自动登录自动验证码进行验证
             wait_for_manual_login(page, url)
             # 检测页面错误
             try:
                 error_locator = page.locator('text="An unexpected error occurred. Please try again.[5005]"')
                 if error_locator.count() > 0:
-                    print("检测到页面错误 [5005]，准备重启浏览器...")
+                    log_warn("page", "检测到站点错误 [5005]，准备重启浏览器")
                     # 重启并验证
                     for attempt in range(3):
                         try:
@@ -627,16 +674,17 @@ class TikTokShopCreatorExtractor:
                             self._open_business_page_if_blank(page, url)
                             # 等待几秒后检查错误是否消失
                             time.sleep(3)
-                            if page.locator('text="An unexpected error occurred. Please try again.[5005]"').count() == 0:
-                                print("重启成功，错误已消除")
+                            if page.locator(
+                                    'text="An unexpected error occurred. Please try again.[5005]"').count() == 0:
+                                log_ok("page", "重启完成，[5005] 已消失")
                                 break
                             else:
-                                print(f"重启后仍存在错误，尝试再次重启 ({attempt+1}/3)")
+                                log_warn("page", f"[5005] 仍在，继续重启 ({attempt + 1}/3)")
                         except Exception as e:
-                            print(f"重启尝试 {attempt+1} 失败: {e}")
+                            log_error("page", f"第 {attempt + 1} 次重启失败: {e}")
                             time.sleep(2)
                     else:
-                        print("多次重启后仍无法消除错误，暂停一下...")
+                        log_warn("page", "[5005] 连续重启 3 次仍未消除，暂停 10 秒")
                         time.sleep(10)
                         continue
                     # 重置状态
@@ -644,7 +692,7 @@ class TikTokShopCreatorExtractor:
                     continue
             except Exception as e:
                 # 若检查出错，可能页面崩溃，也尝试重启
-                print(f"检查错误时异常: {e}，尝试重启浏览器")
+                log_error("page", f"检测 [5005] 时异常，准备重启: {e}")
                 try:
                     self.restart_browser()
                     page = self._ensure_browser_and_page()
@@ -665,17 +713,17 @@ class TikTokShopCreatorExtractor:
                 if not self.refresh_captcha(page):
                     self.restart_browser()
                 need_clear_fp = True
-                print("未获取到缺口距离，刷新验证码")
+                log_warn("captcha", "未识别到缺口距离，刷新验证码")
             else:
                 css_distance = distance_raw * self.captcha.last_image_width_ratio
                 final_distance = css_distance + self.distance_offset
-                print(f"尝试滑动距离: {final_distance:.2f}px")
+                log_info("captcha", f"滑动距离 {final_distance:.2f}px")
                 time.sleep(1.2)
                 self.drag_slider(page, final_distance)
                 for _ in range(8):
                     time.sleep(0.5)
                     if self.is_captcha_success(page):
-                        print("验证码通过")
+                        log_ok("captcha", "滑块验证通过")
                         cookie = self.get_target_cookie(page)
                         if cookie:
                             fp = self.get_fp(cookie)
@@ -689,7 +737,7 @@ class TikTokShopCreatorExtractor:
                             self.restart_browser()
 
             if success > 10:
-                print("暂时退出")
+                log_info("task", "本轮已采集超过 10 条，暂停提取")
                 break
 
             gc.collect()
@@ -699,7 +747,7 @@ class TikTokShopCreatorExtractor:
         try:
             self._extract_single_url(page, url)
         except Exception as e:
-            print(e)
+            log_error("task", f"提取中断: {e}")
             traceback.print_exc()
         finally:
             try:
@@ -716,7 +764,7 @@ class TikTokShopCreatorExtractor:
 
     # ---------- 重启浏览器（先杀端口，再启动） ----------
     def restart_browser(self):
-        print("[重启] 开始重启浏览器...")
+        log_info("browser", "开始重启 Chromium")
         if self.browser:
             try:
                 self.browser.close()
@@ -760,7 +808,7 @@ class TikTokShopCreatorExtractor:
         if not self._connect_to_browser():
             raise RuntimeError("重启失败：无法通过 CDP 连接浏览器")
         self._ensure_browser_and_page()
-        print("[重启] 浏览器重启成功")
+        log_ok("browser", "Chromium 重启完成")
 
     def __del__(self):
         self.browser = None
@@ -793,7 +841,7 @@ class MysqlUtil:
         try:
             return pymysql.connect(**self.database_config)
         except Exception as e:
-            print(f"Database connection failed: {e}")
+            log_error("db", f"连接失败: {e}")
             raise
 
     def fetch_all(self, query, params=None, return_dict=True):
@@ -805,7 +853,7 @@ class MysqlUtil:
             cursor.execute(query, params or ())
             return cursor.fetchall()
         except Exception as e:
-            print(f"Query error: {e}")
+            log_error("db", f"查询失败: {e}")
             return None
         finally:
             if cursor:
@@ -823,7 +871,7 @@ class MysqlUtil:
             conn.commit()
             return affected_rows
         except Exception as e:
-            print(f"Execute error: {e}")
+            log_error("db", f"执行失败: {e}")
             if conn:
                 conn.rollback()
             return None
@@ -847,10 +895,10 @@ class MysqlUtil:
             else:
                 cursor.execute(create_table_query)
                 conn.commit()
-                print(f"Table {table_name} created successfully.")
+                log_ok("db", f"数据表已创建: {table_name}")
                 return True
         except pymysql.MySQLError as e:
-            print(f"Error: {e}")
+            log_error("db", f"建表失败: {e}")
             return False
         finally:
             if cursor:
@@ -886,49 +934,46 @@ class TikTokShopCreatorTransfer:
             self.mysql_fish.check_table_exists_and_create(TABLE_CACHE_FP, sql)
 
     def run(self):
-        print(f"\r执行时间 {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())} 内存: {get_memory_usage():.1f} MB")
+        log_info("task", f"库存检查  内存 {get_memory_usage():.1f} MB")
         sql_delete = f"DELETE FROM {TABLE_CACHE_FP} WHERE create_time < NOW() - INTERVAL 6 MINUTE"
         if n := self.mysql_fish.execute(sql_delete):
-            print("删除过期记录:", n)
+            log_info("db", f"已清理过期记录 {n} 条")
 
         sql_count = f"SELECT COUNT(*) as cnt FROM {TABLE_CACHE_FP}"
         result = self.mysql_fish.fetch_all(sql_count)
         if result and result[0]['cnt'] > 40:
-            print("fp_pool_contact_info 充足 (≥40)")
+            log_ok("fp", f"{TABLE_CACHE_FP} 库存充足 (≥40)")
             return
 
-        print("fp_pool_contact_info 不足，开始提取...")
+        log_warn("fp", f"{TABLE_CACHE_FP} 库存不足，开始提取")
         try:
             url = "https://partner.tiktokshop.com/affiliate-cmp/creator?market=5"
             self.extractor.extract_from_url(url)
         except Exception as e:
-            print("浏览器运行错误", e)
+            log_error("task", f"浏览器运行异常: {e}")
             traceback.print_exc()
         finally:
             gc.collect()
-            print(f"提取结束，内存: {get_memory_usage():.1f} MB")
+            log_info("task", f"本轮提取结束  内存 {get_memory_usage():.1f} MB")
 
 
 def main_loop():
     if not ensure_browser_installed():
-        print("❌ 浏览器安装失败，退出程序")
+        log_error("browser", "Chromium 安装失败，程序退出")
         sys.exit(1)
-
-    HEADLESS = False
-    MAX_RETRY = 3
-    DISTANCE_OFFSET = -6
-    PROXY ='http://192.168.110.54:9961'
+    MAX_RETRY = 3  # 重试次数（暂时没用）
+    DISTANCE_OFFSET = -6  # 滑块距离微调，单位像素识别出缺口距离后会再减6
     extractor = TikTokShopCreatorExtractor(
         headless=HEADLESS,
         max_retry=MAX_RETRY,
         distance_offset=DISTANCE_OFFSET,
         proxy=PROXY,
-        browser_port=9336
+        browser_port=BROWSER_PORT
     )
 
     transfer = TikTokShopCreatorTransfer(extractor)
 
-    print("定时任务已启动，每60秒检查一次，浏览器每小时重启一次")
+    log_info("task", "调度已启动 | 库存检查 60s | 浏览器重启 1h")
     last_restart = time.time()
     while True:
         try:
@@ -936,31 +981,55 @@ def main_loop():
                 try:
                     extractor.restart_browser()
                 except Exception as e:
-                    print(f"浏览器重启失败: {e}，尝试继续运行...")
+                    log_error("browser", f"定时重启失败，继续运行: {e}")
                 last_restart = time.time()
 
             transfer.run()
         except Exception as e:
-            print(f"主循环异常: {e}")
+            log_error("task", f"主循环异常: {e}")
         time.sleep(60)
 
 
+#  Windows 单实例锁：启动时先检查有没有另一份同样的程序在跑。已经在跑就退出，避免两个进程抢同一个浏览器、同一套登录态。
+_ERROR_ALREADY_EXISTS = 183
+_ERROR_ACCESS_DENIED = 5
+_INSTANCE_MUTEX_NAME = "Global\\TikTokShopFpContactInfoTest"
+_instance_mutex_handle = None
+
+
 def ensure_single_instance():
-    mutex_name = "Global\\TikTokShopFpContactInfoDMMI"
+    """已有实例返回 False；成功独占或检查失败则返回 True（失败时放行，避免卡死启动）。"""
+    global _instance_mutex_handle
+    # os.name == "nt" 覆盖 32/64 位 Windows。Python 在 Win64 上 sys.platform 仍是 "win32"，没有 "win64"。
+    if os.name != "nt":
+        return True
+
     try:
-        mutex = ctypes.windll.kernel32.CreateMutexW(None, False, mutex_name)
-        last_error = ctypes.windll.kernel32.GetLastError()
-        if last_error == 183:
-            print("检测到已有 \TikTokShopFpContactInfoDMMI实例在运行，退出当前进程。")
-            return False
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.SetLastError(0)
+        handle = kernel32.CreateMutexW(None, False, _INSTANCE_MUTEX_NAME)
+        last_error = kernel32.GetLastError()
+
+        already_running = last_error in (_ERROR_ALREADY_EXISTS, _ERROR_ACCESS_DENIED)
+        if not handle or already_running:
+            if handle:
+                kernel32.CloseHandle(handle)
+            if already_running:
+                log_warn("mutex", f"已有实例在运行，当前进程退出  ({_INSTANCE_MUTEX_NAME})")
+                return False
+            log_warn("mutex", f"CreateMutexW 失败 err={last_error}，放行启动")
+            return True
+
+        _instance_mutex_handle = handle
         return True
     except Exception as e:
-        print(f"单实例检查失败: {e}，将继续运行（可能已有多个实例）")
-        return True
+        log_warn("mutex", f"单实例检查异常，放行启动: {e}")
+        return False
 
 
 if __name__ == '__main__':
-    multiprocessing.freeze_support()
     if not ensure_single_instance():
         sys.exit(0)
     main_loop()
