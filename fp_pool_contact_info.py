@@ -20,7 +20,7 @@ from patchright.sync_api import sync_playwright
 from PIL import Image
 import numpy as np
 from captcha_recognizer.slider import Slider
-from session_login import wait_for_manual_login
+from session_login import LoginError, NetworkError, _is_browser_error_page, wait_for_manual_login
 
 
 def _env(name, default=""):
@@ -804,10 +804,31 @@ class TikTokShopCreatorExtractor:
     @staticmethod
     def _open_business_page_if_blank(page, url):
         current_url = (page.url or "").rstrip("/")
-        if current_url in ("", "about:blank", "chrome://new-tab-page"):
-            log_info("nav", f"空白页，打开 {_short_url(url)}")
-            page.goto(url, wait_until="domcontentloaded", timeout=16000)
-            log_info("nav", f"空白页已打开 {_page_url(page)}")
+        if current_url in ("", "about:blank", "chrome://new-tab-page") or _is_browser_error_page(current_url):
+            log_info("nav", f"空白/错误页，打开 {_short_url(url)}")
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=16000)
+                log_info("nav", f"已打开 {_page_url(page)}")
+            except Exception as e:
+                log_warn("nav", f"打开目标页失败: {e} | url={_page_url(page)}")
+
+    def _ensure_login(self, page, url):
+        try:
+            wait_for_manual_login(page, url)
+            return True
+        except NetworkError as e:
+            log_warn("nav", f"网络中断，跳过登录: {e}")
+            return False
+        except LoginError as e:
+            log_warn("login", f"登录未完成，稍后重试: {e}")
+            return False
+
+    def _recover_network(self, failed, reason):
+        log_warn("recover", f"{reason} | 连续 {failed} 次")
+        time.sleep(3)
+        if failed % 2 == 0:
+            log_warn("recover", "网络连续失败，重启浏览器")
+            self.restart_browser()
 
     def _logout_partner_account(self, page):
         logout = page.locator('[starling-key="menu_user_log_out"]').first
@@ -890,8 +911,14 @@ class TikTokShopCreatorExtractor:
             # 每次循环都获取最新的有效页面
             page = self._ensure_browser_and_page()
             self._open_business_page_if_blank(page, url)
-            # 如果登录过期自动登录自动验证码进行验证
-            wait_for_manual_login(page, url)
+            if _is_browser_error_page(page.url):
+                failed += 1
+                self._recover_network(failed, "仍在浏览器错误页")
+                continue
+            if not self._ensure_login(page, url):
+                failed += 1
+                self._recover_network(failed, "登录检查失败")
+                continue
             try:
                 state = self._captcha_state(page)
                 has_captcha = bool(state.get("hasImg") or state.get("hasBox") or state.get("hasText"))
@@ -935,14 +962,18 @@ class TikTokShopCreatorExtractor:
                             "nav",
                             f"未见滑块 title={state.get('title') or '-'} | url={_page_url(page)}，刷新创作者页"
                         )
-                        page.goto(url, wait_until="networkidle", timeout=16000)
+                        page.goto(url, wait_until="domcontentloaded", timeout=16000)
                         log_info("nav", f"刷新完成 {_page_url(page)}")
                     except Exception as e:
                         failed += 1
                         log_warn("nav", f"刷新创作者页失败: {e}")
-                        self._recover_wait_page_load(
-                            page, failed, "页面仍未出现滑块验证码"
-                        )
+                        err = str(e)
+                        if "ERR_CONNECTION" in err or "Timeout" in err or _is_browser_error_page(page.url):
+                            self._recover_network(failed, "刷新创作者页网络失败")
+                        else:
+                            self._recover_wait_page_load(
+                                page, failed, "页面仍未出现滑块验证码"
+                            )
                         continue
             except Exception as e:
                 log_error("page", f"wait_page_load 异常: {e} | url={_page_url(page)}")
@@ -971,18 +1002,24 @@ class TikTokShopCreatorExtractor:
         log_info("task", f"开始采集 | headless={self.headless} url={_short_url(url)}")
         self._open_business_page_if_blank(page, url)
         # 如果登录过期自动登录自动验证码进行验证
-        wait_for_manual_login(page, url)
+        self._ensure_login(page, url)
         try:
             log_info("nav", f"打开创作者页 {_short_url(url)}")
-            page.goto(url, wait_until="networkidle", timeout=16000)
+            page.goto(url, wait_until="domcontentloaded", timeout=16000)
             log_info("nav", f"创作者页已打开 {_page_url(page)}")
         except Exception as e:
             log_warn("nav", f"打开创作者页超时或失败: {e} | url={_page_url(page)}")
         while True:
             page = self._ensure_browser_and_page()
             self._open_business_page_if_blank(page, url)
+            if _is_browser_error_page(page.url):
+                log_warn("nav", f"循环中遇到浏览器错误页，等待重试 | url={_page_url(page)}")
+                time.sleep(3)
+                continue
             # 如果登录过期自动登录自动验证码进行验证
-            wait_for_manual_login(page, url)
+            if not self._ensure_login(page, url):
+                time.sleep(3)
+                continue
             # 检测页面错误
             try:
                 error_locator = page.locator('text="An unexpected error occurred. Please try again.[5005]"')

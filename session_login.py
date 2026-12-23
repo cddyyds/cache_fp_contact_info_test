@@ -104,8 +104,22 @@ class LoginError(RuntimeError):
     pass
 
 
+class NetworkError(RuntimeError):
+    """页面打不开 / Chrome 错误页，不是登录态失效。"""
+
+
 class ManualVerificationRequired(LoginError):
     pass
+
+
+def _is_browser_error_page(url):
+    text = str(url or "").strip().lower()
+    return (
+        text.startswith("chrome-error:")
+        or "chromewebdata" in text
+        or text.startswith("about:neterror")
+        or text.startswith("data:text/html,chromeerror")
+    )
 
 
 def _required(name):
@@ -830,6 +844,18 @@ def ensure_authorized_login(page, url):
             log_ok("login", f"已处于登录状态 | url={_page_url(page)}")
             _LAST_LOGIN_STATUS = "signed_in"
         return
+    if _is_browser_error_page(page.url):
+        log_warn("nav", f"浏览器错误页，不填登录，先重开目标页 | url={_page_url(page)}")
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        except Exception as e:
+            raise NetworkError(f"错误页重开失败: {e}") from e
+        if _signed_in(page, url):
+            log_ok("login", f"错误页恢复后已登录 | url={_page_url(page)}")
+            _LAST_LOGIN_STATUS = "signed_in"
+            return
+        if _is_browser_error_page(page.url):
+            raise NetworkError(f"重开后仍是浏览器错误页 | url={_page_url(page)}")
     log_warn("login", f"未登录，准备自动登录 | url={_page_url(page)}")
     _LAST_LOGIN_STATUS = "need_login"
     if page.url == "about:blank":
