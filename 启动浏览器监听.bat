@@ -1,71 +1,79 @@
 @echo off
 setlocal DisableDelayedExpansion
-REM åˆ‡åˆ°é¡¹ç›®æ ¹ç›®å½•ï¼Œåé¢ç”¨ç›¸å¯¹è·¯å¾„æ‰¾ .venv å’Œ Python è„šæœ¬
+REM ÇĞµ½ÏîÄ¿¸ùÄ¿Â¼£¬ºóÃæÓÃÏà¶ÔÂ·¾¶ÕÒ .venv ºÍ Python ½Å±¾
 cd /d "D:\caidongdong\dome-python\dome-python-tiktok-shop-data-crawl"
-REM PYTHONHOME / PYTHONPATHï¼šæ¸…ç©ºï¼Œé¿å…ç³»ç»Ÿé‡Œå…¶å®ƒ Python å¹²æ‰°å½“å‰è™šæ‹Ÿç¯å¢ƒ
+REM PYTHONHOME / PYTHONPATH£ºÇå¿Õ£¬±ÜÃâÏµÍ³ÀïÆäËü Python ¸ÉÈÅµ±Ç°ĞéÄâ»·¾³
 set "PYTHONHOME="
 set "PYTHONPATH="
 
-REM ========== TikTokè´¦å·é…ç½® ==========
-REM TIKTOK_AUTO_LOGIN_ENABLEDï¼šæ˜¯å¦å¯ç”¨è‡ªåŠ¨ç™»å½•ã€‚1=å¯ç”¨ï¼Œå…¶å®ƒå€¼=éœ€è¦æ‰‹åŠ¨ç™»å½•
+REM ========== TikTokÕËºÅÅäÖÃ ==========
+REM TIKTOK_AUTO_LOGIN_ENABLED£ºÊÇ·ñÆôÓÃ×Ô¶¯µÇÂ¼¡£1=ÆôÓÃ£¬ÆäËüÖµ=ĞèÒªÊÖ¶¯µÇÂ¼
 set "TIKTOK_AUTO_LOGIN_ENABLED=1"
-REM TIKTOK_USERNAMEï¼šTikTok Partner ç™»å½•é‚®ç®±
+REM TIKTOK_USERNAME£ºTikTok Partner µÇÂ¼ÓÊÏä
 set "TIKTOK_USERNAME=1364752144@qq.com"
-REM TIKTOK_PASSWORDï¼šTikTok Partner ç™»å½•å¯†ç 
+REM TIKTOK_PASSWORD£ºTikTok Partner µÇÂ¼ÃÜÂë
 set "TIKTOK_PASSWORD=CDDzooz0310!"
-REM TIKTOK_LOGIN_TIMEOUTï¼šç­‰å¾…ç™»å½•é¡µå…ƒç´  / è·³è½¬ç»“æœçš„è¶…æ—¶ç§’æ•°
+REM TIKTOK_LOGIN_TIMEOUT£ºµÈ´ıµÇÂ¼Ò³ÔªËØ / Ìø×ª½á¹ûµÄ³¬Ê±ÃëÊı
 set "TIKTOK_LOGIN_TIMEOUT=30"
 
-REM ========== é‚®ç®±é…ç½®ï¼ˆç”¨æ¥æ”¶å– Partner ç™»å½•éªŒè¯ç ï¼‰ ==========
-REM MAIL_IMAP_HOSTï¼šé‚®ç®± IMAP æœåŠ¡å™¨åœ°å€
+REM ========== ÓÊÏäÅäÖÃ£¨ÓÃÀ´ÊÕÈ¡ Partner µÇÂ¼ÑéÖ¤Âë£© ==========
+REM MAIL_IMAP_HOST£ºÓÊÏä IMAP ·şÎñÆ÷µØÖ·
 set "MAIL_IMAP_HOST=imap.qq.com"
-REM MAIL_IMAP_PORTï¼šIMAP ç«¯å£ï¼ŒQQ é‚®ç®± SSL ä¸€èˆ¬ä¸º 993
+REM MAIL_IMAP_PORT£ºIMAP ¶Ë¿Ú£¬QQ ÓÊÏä SSL Ò»°ãÎª 993
 set "MAIL_IMAP_PORT=993"
-REM MAIL_USERNAMEï¼šæ”¶éªŒè¯ç çš„é‚®ç®±è´¦å·
+REM MAIL_USERNAME£ºÊÕÑéÖ¤ÂëµÄÓÊÏäÕËºÅ
 set "MAIL_USERNAME=1364752144@qq.com"
-REM MAIL_APP_PASSWORDï¼šé‚®ç®± IMAP æˆæƒç ï¼ˆä¸æ˜¯ QQ ç™»å½•å¯†ç ï¼‰
+REM MAIL_APP_PASSWORD£ºÓÊÏä IMAP ÊÚÈ¨Âë£¨²»ÊÇ QQ µÇÂ¼ÃÜÂë£©
 set "MAIL_APP_PASSWORD=ydyqmvtzzukwhfja"
-REM MAIL_EXPECTED_SENDERï¼šåªè®¤è¿™ä¸ªå‘ä»¶äººçš„éªŒè¯ç é‚®ä»¶
+REM MAIL_EXPECTED_SENDER£ºÖ»ÈÏÕâ¸ö·¢¼şÈËµÄÑéÖ¤ÂëÓÊ¼ş
 set "MAIL_EXPECTED_SENDER=partner@email.tiktok.com"
-REM MAIL_SUBJECT_KEYWORDï¼šé‚®ä»¶ä¸»é¢˜éœ€åŒ…å«çš„å…³é”®å­—ï¼Œç”¨æ¥è¿‡æ»¤éªŒè¯ç ä¿¡
+REM MAIL_SUBJECT_KEYWORD£ºÓÊ¼şÖ÷ÌâĞè°üº¬µÄ¹Ø¼ü×Ö£¬ÓÃÀ´¹ıÂËÑéÖ¤ÂëĞÅ
 set "MAIL_SUBJECT_KEYWORD=TikTok Shop Partner Center verification code"
-REM MAIL_CODE_PATTERNï¼šä»é‚®ä»¶æ­£æ–‡æå–éªŒè¯ç çš„æ­£åˆ™
+REM MAIL_CODE_PATTERN£º´ÓÓÊ¼şÕıÎÄÌáÈ¡ÑéÖ¤ÂëµÄÕıÔò
 set "MAIL_CODE_PATTERN=Partner\s+Center\s*:\s*([A-Z0-9]{6})\b"
-REM MAIL_TIMEOUT_SECONDSï¼šç­‰å¾…æ–°éªŒè¯ç é‚®ä»¶çš„æœ€é•¿æ—¶é—´ï¼ˆç§’ï¼‰
+REM MAIL_TIMEOUT_SECONDS£ºµÈ´ıĞÂÑéÖ¤ÂëÓÊ¼şµÄ×î³¤Ê±¼ä£¨Ãë£©
 set "MAIL_TIMEOUT_SECONDS=60"
-REM MAIL_POLL_SECONDSï¼šè½®è¯¢æ”¶ä»¶ç®±çš„é—´éš”ï¼ˆç§’ï¼‰
+REM MAIL_POLL_SECONDS£ºÂÖÑ¯ÊÕ¼şÏäµÄ¼ä¸ô£¨Ãë£©
 set "MAIL_POLL_SECONDS=3"
 
-REM ========== çˆ¬è™«ç¯å¢ƒå˜é‡ ==========
-REM TABLE_CACHE_FPï¼šfp å†™å…¥çš„ MySQL è¡¨åï¼›è¡¨ä¸å­˜åœ¨æ—¶ç”±ç¨‹åºè‡ªåŠ¨åˆ›å»º
+REM ========== ÅÀ³æ»·¾³±äÁ¿ ==========
+REM TABLE_CACHE_FP£ºfp Ğ´ÈëµÄ MySQL ±íÃû£»±í²»´æÔÚÊ±ÓÉ³ÌĞò×Ô¶¯´´½¨
 set "TABLE_CACHE_FP=cache_fp_pool"
-REM HEADLESSï¼šæ˜¯å¦æ— å¤´å¯åŠ¨ Chromeã€‚1/true=ä¸å¼¹çª—å£ï¼Œ0/false=æ˜¾ç¤ºçª—å£
+REM HEADLESS£ºÊÇ·ñÎŞÍ·Æô¶¯ Chrome¡£1/true=²»µ¯´°¿Ú£¬0/false=ÏÔÊ¾´°¿Ú
 set "HEADLESS=0"
-REM PROXYï¼šæµè§ˆå™¨å’Œæ¥å£è¯·æ±‚å…±ç”¨çš„ä»£ç†ï¼›ç•™ç©ºåˆ™ç›´è¿
+REM PROXY£ºä¯ÀÀÆ÷ºÍ½Ó¿ÚÇëÇó¹²ÓÃµÄ´úÀí£»Áô¿ÕÔòÖ±Á¬
 set "PROXY=http://127.0.0.1:7890"
-REM BROWSER_PORTï¼šæœ¬æœº Chrome è¿œç¨‹è°ƒè¯•ç«¯å£ï¼ŒPython é€šè¿‡ CDP è¿è¿™ä¸ªç«¯å£
+REM BROWSER_PORT£º±¾»ú Chrome Ô¶³Ìµ÷ÊÔ¶Ë¿Ú£¬Python Í¨¹ı CDP Á¬Õâ¸ö¶Ë¿Ú
 set "BROWSER_PORT=9336"
-REM DB_HOSTï¼šMySQL ä¸»æœºåœ°å€
+REM DB_HOST£ºMySQL Ö÷»úµØÖ·
 set "DB_HOST=rm-7xvni6y47225yc3q2go.mysql.rds.aliyuncs.com"
-REM DB_PORTï¼šMySQL ç«¯å£
+REM DB_PORT£ºMySQL ¶Ë¿Ú
 set "DB_PORT=3306"
-REM DB_USERï¼šMySQL ç”¨æˆ·å
+REM DB_USER£ºMySQL ÓÃ»§Ãû
 set "DB_USER=crm_user"
-REM DB_PASSWORDï¼šMySQL å¯†ç 
+REM DB_PASSWORD£ºMySQL ÃÜÂë
 set "DB_PASSWORD=EEsGVsCkWFhKa8S"
-REM DB_CHARSETï¼šMySQL å­—ç¬¦é›†
+REM DB_CHARSET£ºMySQL ×Ö·û¼¯
 set "DB_CHARSET=utf8mb4"
-REM DB_NAMEï¼šMySQL æ•°æ®åº“å
+REM DB_NAME£ºMySQL Êı¾İ¿âÃû£¬fp ³Ø
 set "DB_NAME=python-data-crawl"
+REM CRM_DB_NAME£º×Ô¶¯µÇÂ¼ºóĞ´Èë cookie µÄ CRM ¿â
+set "CRM_DB_NAME=domi-crm-system"
+REM TABLE_PLUGIN_SETTINGS£ºCRM ÖĞ´æ´¢ Partner ²å¼şÅäÖÃµÄ±íÃû
+set "TABLE_PLUGIN_SETTINGS=tiktok_shop_plugin_settings"
+REM PLUGIN_ORGANIZATION£ºĞ´Èë²å¼ş±íµÄ organization
+set "PLUGIN_ORGANIZATION=DOMI"
+REM PLUGIN_TENANT_NAME£º×â»§¹«Ë¾È«³Æ£¬¿ÉÖ±½ÓĞ´ÖĞÎÄ
+set "PLUGIN_TENANT_NAME=¸£½¨¶àÃ×Ê±´ú¿Æ¼¼ÓĞÏŞ¹«Ë¾"
 
-REM ========== æ£€æŸ¥Pythonç¯å¢ƒ ==========
+REM ========== ¼ì²éPython»·¾³ ==========
 if not exist ".venv\Scripts\python.exe" (
-    echo [é”™è¯¯] æ‰¾ä¸åˆ°è™šæ‹Ÿç¯å¢ƒ Python: .venv\Scripts\python.exe
+    echo [´íÎó] ÕÒ²»µ½ĞéÄâ»·¾³ Python: .venv\Scripts\python.exe
     pause
     exit /b 1
 )
 
-REM å…ˆæ€æ‰å ç”¨ BROWSER_PORT çš„æ—§ Chromeï¼Œé¿å…æ— å¤´è¿›ç¨‹å ç€åŒä¸€ç”¨æˆ·ç›®å½•å¯¼è‡´ä¸å¼¹çª—
+REM ÏÈÉ±µôÕ¼ÓÃ BROWSER_PORT µÄ¾É Chrome£¬±ÜÃâÎŞÍ·½ø³ÌÕ¼×ÅÍ¬Ò»ÓÃ»§Ä¿Â¼µ¼ÖÂ²»µ¯´°
 echo Killing existing process on port %BROWSER_PORT% ...
 for /f "tokens=5" %%P in ('netstat -ano ^| findstr /R /C:":%BROWSER_PORT% .*LISTENING"') do (
     echo   taskkill PID=%%P
@@ -73,6 +81,6 @@ for /f "tokens=5" %%P in ('netstat -ano ^| findstr /R /C:":%BROWSER_PORT% .*LIST
 )
 timeout /t 2 /nobreak >nul
 
-REM ========== å¯åŠ¨Pythonç¨‹åº ==========
+REM ========== Æô¶¯Python³ÌĞò ==========
 ".venv\Scripts\python.exe" "localserve\cache_fp_contact_info_test\fp_pool_contact_info.py"
 endlocal

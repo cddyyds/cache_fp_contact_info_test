@@ -2,6 +2,7 @@
 """使用已有的 Playwright 页面登录已获授权的 TikTok Partner 账号。"""
 import email
 import imaplib
+import json
 import os
 import re
 import ssl
@@ -10,10 +11,43 @@ import time
 from email import policy
 from email.utils import parseaddr
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
+
+import pymysql
+from pymysql.cursors import DictCursor
 
 LOGIN_HOST = "partner-sso.tiktok.com"
 PARTNER_HOST = "partner.tiktokshop.com"
+TABLE_PLUGIN_SETTINGS = os.getenv("TABLE_PLUGIN_SETTINGS", "tiktok_shop_plugin_settings").strip() or "tiktok_shop_plugin_settings"
+_REGION_MARKET = {
+    "US": 1, "GB": 2, "TH": 5, "MY": 6, "VN": 7, "SG": 8, "ID": 9, "PH": 10,
+}
+_MARKET_TO_REGION = {value: key for key, value in _REGION_MARKET.items()}
+_REGION_CURRENCY = {
+    "MY": ("MYR", "RM"),
+    "TH": ("THB", "฿"),
+    "VN": ("VND", "₫"),
+    "PH": ("PHP", "₱"),
+    "SG": ("SGD", "S$"),
+    "ID": ("IDR", "Rp"),
+    "US": ("USD", "$"),
+    "GB": ("GBP", "£"),
+}
+_COOKIE_KEYS = (
+    "ttwid",
+    "passport_csrf_token",
+    "passport_csrf_token_default",
+    "TTSPC_Side_Menu_Role_US",
+    "TTSPC_Side_Menu_Role",
+    "uid_tt_ss",
+    "sessionid_ss",
+    "msToken",
+    "sid_ucp_v1",
+    "ssid_ucp_v1",
+    "tt_session_tlb_tag",
+    "sessionid",
+    "sid_tt",
+)
 # 根据提供的 HTML 选用固定选择器，避开动态生成的类名后缀。
 USERNAME_SELECTOR = "#email input"
 PASSWORD_SELECTOR = "#password_input"
@@ -350,6 +384,391 @@ def _verify_mailbox(page, mailbox):
         raise ManualVerificationRequired("验证弹窗中的收件邮箱与配置不一致或无法确认，请人工处理")
 
 
+def _env_text(name, default=""):
+    value = os.getenv(name)
+    if value is None or not str(value).strip():
+        return default
+    return str(value).strip()
+
+
+def _as_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _as_str(value, default=""):
+    if value is None:
+        return default
+    text = str(value).strip()
+    return text if text else default
+
+
+def _json_text(value, default=""):
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _pick(data, *keys, default=None):
+    for key in keys:
+        if isinstance(data, dict) and data.get(key) not in (None, ""):
+            return data.get(key)
+    return default
+
+
+def _plugin_db_config():
+    return {
+        "host": _env_text("DB_HOST", "rm-7xvni6y47225yc3q2go.mysql.rds.aliyuncs.com"),
+        "port": int(_env_text("DB_PORT", "3306") or "3306"),
+        "user": _env_text("DB_USER", "crm_user"),
+        "password": _env_text("DB_PASSWORD", "EEsGVsCkWFhKa8S"),
+        "charset": _env_text("DB_CHARSET", "utf8mb4"),
+        "database": _env_text("CRM_DB_NAME", "domi-crm-system"),
+        "cursorclass": DictCursor,
+    }
+
+
+def _collect_cookie_map(page):
+    cookies = []
+    try:
+        cookies = page.context.cookies() or []
+    except Exception as e:
+        log_warn("plugin", f"读取浏览器 Cookie 失败: {e}")
+    cookie_map = {}
+    for item in cookies:
+        domain = str(item.get("domain") or "").lower()
+        name = item.get("name")
+        value = item.get("value")
+        if not name or value is None:
+            continue
+        if "tiktok" not in domain and "byteoversea" not in domain:
+            continue
+        if name in cookie_map and not domain.endswith("tiktokshop.com"):
+            continue
+        cookie_map[name] = value
+    return {key: cookie_map[key] for key in _COOKIE_KEYS if key in cookie_map}
+
+
+def _capture_partner_info(page, url, timeout_ms=20000):
+    captured = {"url": None, "data": None}
+
+    def on_response(response):
+        try:
+            response_url = response.url or ""
+            if "affiliate/partner/info" not in response_url and "/partner/info" not in response_url:
+                return
+            if response.status != 200:
+                return
+            body = response.json()
+            if isinstance(body, dict):
+                captured["url"] = response_url
+                captured["data"] = body
+        except Exception:
+            pass
+
+    page.on("response", on_response)
+    try:
+        target = url or page.url
+        if not target or target in ("about:blank", "chrome://new-tab-page"):
+            target = "https://partner.tiktokshop.com/affiliate-cmp/creator"
+        page.goto(target, wait_until="domcontentloaded", timeout=timeout_ms)
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        while time.monotonic() < deadline and captured["data"] is None:
+            page.wait_for_timeout(250)
+    finally:
+        try:
+            page.remove_listener("response", on_response)
+        except Exception:
+            pass
+    return captured
+
+
+def _current_market(page, url, market_list):
+    query = parse_qs(urlsplit(page.url or url or "").query)
+    raw = (query.get("market") or [None])[0]
+    try:
+        market = int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        market = None
+    current = None
+    if isinstance(market_list, list):
+        for item in market_list:
+            if not isinstance(item, dict):
+                continue
+            if market is not None and item.get("market_country") == market:
+                current = item
+                break
+            if market is not None and item.get("market_region") == market:
+                current = item
+                break
+        if current is None and market_list:
+            first = market_list[0]
+            current = first if isinstance(first, dict) else None
+    return market, current
+
+
+def _partner_id_by_type(market_item, type_id):
+    if not isinstance(market_item, dict):
+        return ""
+    for item in market_item.get("type_list") or []:
+        if isinstance(item, dict) and item.get("type") == type_id and item.get("partner_id"):
+            return str(item.get("partner_id"))
+    return ""
+
+
+def _region_from_market(market_item):
+    if not isinstance(market_item, dict):
+        return ""
+    raw = market_item.get("market_country")
+    if raw is None:
+        raw = market_item.get("market_region")
+    try:
+        return _MARKET_TO_REGION.get(int(raw), "")
+    except (TypeError, ValueError):
+        return ""
+
+
+def _build_plugin_row(page, url, cookie_map, captured):
+    root = captured.get("data") if isinstance(captured, dict) else {}
+    data = root.get("data") if isinstance(root.get("data"), dict) else root
+    partner_info = _as_dict(_pick(data, "partner_info", default={}))
+    role_info = _as_dict(_pick(data, "partner_biz_role_info", default={}))
+    market_list = _pick(role_info, "market_list", default=_pick(data, "market_list", default=[]))
+    if not isinstance(market_list, list):
+        market_list = []
+
+    region = _as_str(_pick(
+        partner_info, "region", "country", "market_region",
+        default=_pick(role_info, "region", "country", default=_env_text("PLUGIN_REGION", ""))
+    )).upper()
+    market_from_url, current_market = _current_market(page, url, market_list)
+    if not region:
+        for code, market_id in _REGION_MARKET.items():
+            if market_from_url == market_id:
+                region = code
+                break
+    currency = _as_str(_pick(partner_info, "currency", default=_pick(data, "currency", default="")))
+    symbol = _as_str(_pick(partner_info, "symbol", default=_pick(data, "symbol", default="")))
+    if not currency or not symbol:
+        mapped = _REGION_CURRENCY.get(region, ("", ""))
+        currency = currency or mapped[0]
+        symbol = symbol or mapped[1]
+
+    partner_id_type_4 = _partner_id_by_type(current_market, 4) or _as_str(_pick(
+        partner_info, "partner_id", default=_pick(role_info, "partner_id", default=_pick(data, "partner_id", default=""))
+    ))
+    partner_id_type_1 = _partner_id_by_type(current_market, 1)
+    partner_id = partner_id_type_4 or _as_str(_pick(partner_info, "partner_id", default=""))
+    partner_user_id = _as_str(_pick(
+        role_info, "partner_user_id", "main_account_id", "user_id",
+        default=_pick(partner_info, "partner_user_id", "user_id", default=_pick(data, "partner_user_id", "user_id", default=""))
+    ))
+    main_account_id = _as_str(_pick(
+        role_info, "main_account_id", "partner_user_id",
+        default=_pick(data, "main_account_id", default=partner_user_id)
+    ))
+    user_id = _as_str(_pick(
+        partner_info, "user_id", "uid",
+        default=_pick(data, "user_id", default=cookie_map.get("uid_tt") or cookie_map.get("uid_tt_ss") or "")
+    ))
+    company_name = _as_str(_pick(
+        partner_info, "company_name", "name", "partner_name",
+        default=_pick(data, "company_name", default=_env_text("PLUGIN_ORGANIZATION", "DOMI"))
+    ))
+    organization = _env_text("PLUGIN_ORGANIZATION", company_name or "DOMI")
+    tenant_name = _env_text("PLUGIN_TENANT_NAME", "") or _as_str(_pick(
+        partner_info, "tenant_name", "legal_name", "company_full_name", "registered_name",
+        default=_pick(data, "tenant_name", default="")
+    )) or "福建多米时代科技有限公司"
+    permission = _pick(role_info, "permission", "role_type", "partner_type", default=_pick(data, "permission", default=4))
+    try:
+        permission = int(permission)
+    except (TypeError, ValueError):
+        permission = 4
+    permission_list = _pick(role_info, "permission_list", default=_pick(data, "permission_list", default=[permission]))
+    if not isinstance(permission_list, list):
+        permission_list = [permission]
+    market_region = _pick(current_market or {}, "market_region", "market_country", default=market_from_url)
+    if market_region is None:
+        market_region = _REGION_MARKET.get(region)
+    sid_tt = cookie_map.get("sid_tt") or cookie_map.get("sessionid") or cookie_map.get("sessionid_ss") or ""
+    try:
+        user_agent = page.evaluate("() => navigator.userAgent")
+    except Exception:
+        user_agent = ""
+    headers = {
+        "userAgent": user_agent,
+        "origin": "https://partner.tiktokshop.com",
+        "referer": page.url or url or "https://partner.tiktokshop.com",
+    }
+    row_id = _as_str(_pick(partner_info, "id", "uid", default=user_id or partner_user_id or sid_tt))
+    return {
+        "id": row_id,
+        "main_account_id": main_account_id,
+        "company_name": company_name,
+        "partner_id": partner_id,
+        "currency": currency,
+        "symbol": symbol,
+        "cookies": json.dumps(cookie_map, ensure_ascii=False),
+        "sid_tt": sid_tt,
+        "organization": organization,
+        "region": region,
+        "valid": 1,
+        "permission": permission,
+        "permission_list": _json_text(permission_list, "[4]"),
+        "partner_id_type_1": partner_id_type_1,
+        "partner_id_type_4": partner_id_type_4 or partner_id,
+        "partner_user_id": partner_user_id or main_account_id,
+        "market_list": _json_text(market_list, "[]"),
+        "market_region": market_region,
+        "tenant_name": tenant_name,
+        "url": captured.get("url") or "",
+        "headers": json.dumps(headers, ensure_ascii=False),
+        "user_id": user_id,
+    }
+
+
+def _parse_market_list(row):
+    raw = row.get("market_list")
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, list) else []
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return []
+    return []
+
+
+def _find_plugin_row_id(cursor, organization, region, partner_id_type_4="", partner_user_id=""):
+    lookups = []
+    if organization and region:
+        lookups.append(("organization=%s AND region=%s", [organization, region]))
+    if partner_id_type_4:
+        lookups.append(("partner_id_type_4=%s", [partner_id_type_4]))
+    if partner_user_id and region:
+        lookups.append(("partner_user_id=%s AND region=%s", [partner_user_id, region]))
+    for where, params in lookups:
+        cursor.execute(
+            f"SELECT id FROM `{TABLE_PLUGIN_SETTINGS}` WHERE {where} ORDER BY update_time DESC LIMIT 1",
+            params,
+        )
+        found = cursor.fetchone()
+        if found:
+            return found.get("id")
+    return None
+
+
+def _insert_plugin_market_row(cursor, row, market_item):
+    region = _region_from_market(market_item)
+    if not region:
+        return None
+    partner_id_type_4 = _partner_id_by_type(market_item, 4)
+    partner_id_type_1 = _partner_id_by_type(market_item, 1)
+    partner_id = partner_id_type_4 or partner_id_type_1
+    currency, symbol = _REGION_CURRENCY.get(region, ("", ""))
+    market_region = market_item.get("market_region")
+    if market_region is None:
+        market_region = market_item.get("market_country")
+    if market_region is None:
+        market_region = _REGION_MARKET.get(region)
+    row_id = partner_id or f"{row.get('partner_user_id') or row.get('sid_tt')}_{region}"
+    sql = f"""
+        INSERT INTO `{TABLE_PLUGIN_SETTINGS}` (
+            id, main_account_id, company_name, partner_id, currency, symbol, cookies, sid_tt,
+            organization, region, create_time, update_time, upload_time, valid, permission,
+            permission_list, partner_id_type_1, partner_id_type_4, partner_user_id, market_list,
+            market_region, tenant_name, url, headers, user_id
+        ) VALUES (
+            %s, %s, %s, %s, %s, %s, %s, %s,
+            %s, %s, NOW(), NOW(), NOW(), 1, %s,
+            %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s
+        )
+    """
+    cursor.execute(sql, (
+        row_id, row["main_account_id"], row["company_name"], partner_id, currency,
+        symbol, row["cookies"], row["sid_tt"], row["organization"], region,
+        row["permission"], row["permission_list"], partner_id_type_1, partner_id_type_4,
+        row["partner_user_id"], row["market_list"], market_region, row["tenant_name"],
+        row["url"], row["headers"], row["user_id"],
+    ))
+    return region
+
+
+def _upsert_plugin_settings(row):
+    if not row.get("sid_tt"):
+        raise LoginError("登录成功但未拿到 sid_tt，跳过写入插件表")
+    organization = row.get("organization") or ""
+    partner_user_id = row.get("partner_user_id") or ""
+    conn = pymysql.connect(**_plugin_db_config())
+    try:
+        with conn.cursor() as cursor:
+            updated = 0
+            if organization:
+                cursor.execute(
+                    f"""
+                    UPDATE `{TABLE_PLUGIN_SETTINGS}`
+                    SET cookies=%s, sid_tt=%s, upload_time=NOW()
+                    WHERE organization=%s
+                    """,
+                    (row["cookies"], row["sid_tt"], organization),
+                )
+                updated = cursor.rowcount or 0
+            elif partner_user_id:
+                cursor.execute(
+                    f"""
+                    UPDATE `{TABLE_PLUGIN_SETTINGS}`
+                    SET cookies=%s, sid_tt=%s, upload_time=NOW()
+                    WHERE partner_user_id=%s
+                    """,
+                    (row["cookies"], row["sid_tt"], partner_user_id),
+                )
+                updated = cursor.rowcount or 0
+
+            inserted = []
+            for market_item in _parse_market_list(row):
+                region = _region_from_market(market_item)
+                partner_id_type_4 = _partner_id_by_type(market_item, 4)
+                existing_id = _find_plugin_row_id(
+                    cursor, organization, region, partner_id_type_4, partner_user_id
+                )
+                if existing_id:
+                    continue
+                new_region = _insert_plugin_market_row(cursor, row, market_item)
+                if new_region:
+                    inserted.append(new_region)
+            conn.commit()
+            return updated, inserted
+    finally:
+        conn.close()
+
+
+def save_plugin_settings_after_login(page, url):
+    """自动登录成功后，把当前账号 Cookie 写入该机构下每个国家的插件配置行。"""
+    captured = {"url": None, "data": None}
+    try:
+        captured = _capture_partner_info(page, url)
+    except Exception as e:
+        log_warn("plugin", f"拦截 partner/info 失败: {e}")
+    cookie_map = _collect_cookie_map(page)
+    if not cookie_map.get("sid_tt") and not cookie_map.get("sessionid"):
+        log_warn("plugin", "登录成功但浏览器中没有 sid_tt/sessionid，跳过写入插件表")
+        return
+    if not captured.get("data"):
+        log_warn("plugin", "未捕获到 affiliate/partner/info，仍会尽量更新 Cookie")
+    row = _build_plugin_row(page, url, cookie_map, captured)
+    updated, inserted = _upsert_plugin_settings(row)
+    extra = f"，新增 {','.join(inserted)}" if inserted else ""
+    log_ok(
+        "plugin",
+        f"已更新 {TABLE_PLUGIN_SETTINGS} org={row.get('organization')} "
+        f"{updated} 个国家 cookies sid_tt={row.get('sid_tt')}{extra}"
+    )
+
+
 def ensure_authorized_login(page, url):
     """复用传入的页面确认登录状态，在启用自动登录时串行执行登录并限制失败后的重试频率。"""
     global _LAST_FAILURE
@@ -393,6 +812,10 @@ def ensure_authorized_login(page, url):
             raise
         _LAST_FAILURE = 0.0
         log_ok("login", "已确认登录成功")
+        try:
+            save_plugin_settings_after_login(page, url)
+        except Exception as e:
+            log_warn("plugin", f"登录成功但写入插件表失败: {e}")
     finally:
         _LOCK.release()
 
