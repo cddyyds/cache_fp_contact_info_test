@@ -80,6 +80,49 @@ def log_error(tag, msg):
     log("ERROR", tag, msg)
 
 
+_CONSOLE_NOISE = (
+    "blocked by cors policy",
+    "failed to load resource",
+    "content security policy directive",
+    "upgrade-insecure-requests",
+    "mon-va.byteoversea.com",
+    "mon.tiktokv.com",
+    "monitor_browser/collect",
+    "err_failed",
+    "err_blocked_by_client",
+    "err_blocked_by_response",
+    "preflight request",
+)
+
+
+def _is_console_noise(text):
+    lower = str(text or "").lower()
+    return any(item in lower for item in _CONSOLE_NOISE)
+
+
+def _short_url(url, limit=160):
+    text = str(url or "").strip() or "about:blank"
+    cut = text.find("?")
+    if cut > 0:
+        text = text[:cut]
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "..."
+
+
+def _page_url(page):
+    try:
+        return _short_url(page.url)
+    except Exception:
+        return "unknown"
+
+
+def _cookie_value_log(cookie):
+    value = str((cookie or {}).get("value") or "")
+    domain = (cookie or {}).get("domain") or ""
+    return f"domain={domain} len={len(value)} value={value}"
+
+
 # ========== 路径处理 ==========
 def get_base_dir() -> Path:
     if getattr(sys, 'frozen', False):
@@ -176,13 +219,16 @@ class CaptchaHandler:
 
     def wait_for_captcha_ready(self, page, timeout=15):
         try:
+            log_info("captcha", f"等待验证码图片出现 | url={_page_url(page)}")
             page.wait_for_selector('#captcha-verify-image', timeout=timeout * 1000)
             loading = '.captcha_verify_message .msg:has-text("Loading")'
             if page.query_selector(loading):
+                log_info("captcha", "验证码仍在 Loading，继续等待")
                 page.wait_for_selector(loading, state='hidden', timeout=timeout * 1000)
+            log_ok("captcha", "验证码图片已就绪")
             return True
         except Exception as e:
-            log_error("captcha", f"等待验证码就绪失败: {e}")
+            log_error("captcha", f"等待验证码就绪失败: {e} | url={_page_url(page)}")
             return False
 
     def get_slider_distance(self, page):
@@ -191,10 +237,13 @@ class CaptchaHandler:
                 return None
             captcha_img = page.query_selector('#captcha-verify-image')
             if not captcha_img:
+                log_warn("captcha", "未找到 #captcha-verify-image")
                 return None
             box = captcha_img.bounding_box()
             if not box:
+                log_warn("captcha", "验证码图片没有可点击区域")
                 return None
+            log_info("captcha", f"截取验证码图 {box['width']:.0f}x{box['height']:.0f}")
             img_bytes = captcha_img.screenshot()
             original_img = Image.open(io.BytesIO(img_bytes))
             original_width = original_img.size[0]
@@ -202,9 +251,11 @@ class CaptchaHandler:
 
             slide_img = page.query_selector('.captcha_verify_img_slide')
             if not slide_img:
+                log_warn("captcha", "未找到滑块拼图 .captcha_verify_img_slide")
                 return None
             slide_box = slide_img.bounding_box()
             if not slide_box:
+                log_warn("captcha", "滑块拼图没有可点击区域")
                 return None
             offset_top = slide_box['y'] - box['y']
             slide_height = slide_box['height']
@@ -212,6 +263,7 @@ class CaptchaHandler:
             top = max(0, int(offset_top))
             bottom = min(original_img.size[1], top + track_height)
             if bottom <= top:
+                log_warn("captcha", f"滑块轨道裁剪无效 top={top} bottom={bottom}")
                 return None
             track_region = (0, top, original_width, bottom)
             track_img = original_img.crop(track_region)
@@ -222,7 +274,13 @@ class CaptchaHandler:
             del original_img, track_img, track_array
             gc.collect()
             if box_rect and len(box_rect) == 4:
+                log_ok(
+                    "captcha",
+                    f"缺口识别成功 x={box_rect[0]} 置信度={confidence} "
+                    f"缩放={self.last_image_width_ratio:.3f}"
+                )
                 return box_rect[0]
+            log_warn("captcha", f"缺口识别无结果 置信度={confidence}")
             return None
         except Exception as e:
             log_error("captcha", f"识别滑块缺口失败: {e}")
@@ -248,6 +306,12 @@ class TikTokShopCreatorExtractor:
         self._context = None
         self._page = None
         self.browser_process = None
+        self._watched_pages = set()
+        log_info(
+            "browser",
+            f"采集器已创建 | headless={self.headless} port={self.browser_port} "
+            f"proxy={self.proxy or '无'} profile={self.profile_dir}"
+        )
 
     # ---------- 强制清理占用端口的进程 ----------
     def _kill_process_on_port(self, port):
@@ -290,9 +354,72 @@ class TikTokShopCreatorExtractor:
         except Exception as e:
             log_error("port", f"清理端口失败: {e}")
 
+    def _attach_page_watchers(self, page):
+        page_id = id(page)
+        if page_id in self._watched_pages:
+            return
+        self._watched_pages.add(page_id)
+
+        def on_nav(frame):
+            try:
+                if frame != page.main_frame:
+                    return
+                log_info("nav", f"页面跳转 {_page_url(page)}")
+            except Exception:
+                pass
+
+        def on_load(*_args):
+            log_info("page", f"load 完成 {_page_url(page)}")
+
+        def on_crash(*_args):
+            log_error("page", "页面崩溃")
+
+        def on_pageerror(exc):
+            text = str(exc)
+            if _is_console_noise(text):
+                return
+            log_error("js", text[:300])
+
+        def on_console(msg):
+            try:
+                if msg.type != "error":
+                    return
+                text = str(msg.text)
+                if _is_console_noise(text):
+                    return
+                log_warn("console", f"{msg.type}: {text[:220]}")
+            except Exception:
+                pass
+
+        def on_request_failed(request):
+            try:
+                if request.resource_type != "document":
+                    return
+                failure = ""
+                try:
+                    failure = request.failure or ""
+                except Exception:
+                    pass
+                log_warn("net", f"失败 {request.method} {_short_url(request.url)} {failure}")
+            except Exception:
+                pass
+
+        page.on("framenavigated", on_nav)
+        page.on("load", on_load)
+        page.on("crash", on_crash)
+        page.on("pageerror", on_pageerror)
+        page.on("console", on_console)
+        page.on("requestfailed", on_request_failed)
+        log_info("browser", f"已挂载页面监听 | url={_page_url(page)}")
+
     # ---------- 启动浏览器（先清理端口） ----------
     def _launch_browser(self):
         # 确保端口空闲
+        log_info(
+            "browser",
+            f"准备启动 Chromium | headless={self.headless} port={self.browser_port} "
+            f"proxy={self.proxy or '无'}"
+        )
         self._kill_process_on_port(self.browser_port)
         time.sleep(1)  # 等待进程完全终止
 
@@ -303,6 +430,8 @@ class TikTokShopCreatorExtractor:
             chrome_path = _get_chromium_path()
             if not chrome_path:
                 raise RuntimeError("安装后仍无法定位 Chromium")
+        log_info("browser", f"chrome={chrome_path}")
+        log_info("browser", f"user-data-dir={self.profile_dir}")
 
         cmd = [
             chrome_path,
@@ -340,9 +469,11 @@ class TikTokShopCreatorExtractor:
 
         if self.headless:
             cmd.append('--headless=new')
+            log_info("browser", "HEADLESS=1，不弹窗口，动作只打日志")
         else:
             cmd.append('--new-window')
             cmd.append('--start-maximized')
+            log_info("browser", "有界面模式，将弹出 Chromium 窗口")
         creationflags = 0
         if sys.platform == 'win32':
             # DETACHED_PROCESS 在有界面模式下经常不弹窗口，看起来像没启动
@@ -359,6 +490,7 @@ class TikTokShopCreatorExtractor:
             stderr=subprocess.DEVNULL,
             creationflags=creationflags
         )
+        log_info("browser", f"Chromium 进程已拉起 PID={self.browser_process.pid}，等待端口 {self.browser_port}")
         # 等待端口可用
         timeout = 30
         start = time.time()
@@ -367,9 +499,11 @@ class TikTokShopCreatorExtractor:
             result = sock.connect_ex(('127.0.0.1', self.browser_port))
             if result == 0:
                 sock.close()
+                log_ok("browser", f"调试端口 {self.browser_port} 已就绪")
                 return True
             sock.close()
             time.sleep(0.5)
+        log_error("browser", f"等待端口 {self.browser_port} 超时 {timeout}s")
         return False
 
     def _connect_to_browser(self, quiet=False):
@@ -377,6 +511,7 @@ class TikTokShopCreatorExtractor:
             self.playwright = sync_playwright().start()
         try:
             self.browser = self.playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{self.browser_port}')
+            log_ok("browser", f"CDP 已连接 127.0.0.1:{self.browser_port}")
             return True
         except Exception as e:
             if not quiet:
@@ -389,13 +524,16 @@ class TikTokShopCreatorExtractor:
             if contexts:
                 context = contexts[0]
             else:
+                log_info("browser", "当前没有 context，正在新建")
                 context = self.browser.new_context()
             if context.pages:
                 page = context.pages[0]
             else:
+                log_info("browser", "当前没有 page，正在新建")
                 page = context.new_page()
             self._context = context
             self._page = page
+            self._attach_page_watchers(page)
             return page
 
         if not self._connect_to_browser(quiet=True):
@@ -407,30 +545,53 @@ class TikTokShopCreatorExtractor:
                 raise RuntimeError("无法连接浏览器")
         return self._ensure_browser_and_page()
 
+    def get_target_cookies(self, page):
+        try:
+            cookies = page.context.cookies() or []
+        except Exception as e:
+            log_warn("cookie", f"读取 Cookie 失败: {e}")
+            return []
+        found = [c for c in cookies if c.get("name") == "s_v_web_id" and c.get("value")]
+        found.sort(key=lambda c: ("tiktokshop" not in str(c.get("domain") or ""), str(c.get("domain") or "")))
+        return found
+
     def get_target_cookie(self, page):
-        cookies = page.context.cookies(["https://partner.tiktokshop.com"])
-        for c in cookies:
-            if c.get('name') == 's_v_web_id':
-                return c
-        return None
+        found = self.get_target_cookies(page)
+        return found[0] if found else None
 
     def get_fp(self, target_cookie):
         fp = target_cookie.get('value')
         log_ok("cookie", f"已获取 s_v_web_id = {fp}")
         return fp
 
-    def delete_fp(self, page, target_cookie):
-        if target_cookie:
-            page.context.add_cookies([{
-                'name': 's_v_web_id',
-                'value': '',
-                'domain': target_cookie.get('domain', '.tiktok.com'),
-                'path': target_cookie.get('path', '/'),
-                'expires': 0
-            }])
-            log_info("cookie", "已清除 s_v_web_id")
-        else:
+    def delete_fp(self, page, target_cookie=None):
+        cookies = [target_cookie] if target_cookie else self.get_target_cookies(page)
+        cookies = [c for c in cookies if c]
+        if not cookies:
             log_warn("cookie", "未找到 s_v_web_id")
+            return False
+        domains = ",".join(sorted({str(c.get("domain") or "") for c in cookies}))
+        try:
+            page.context.clear_cookies(name="s_v_web_id")
+        except Exception as e:
+            log_warn("cookie", f"clear_cookies 失败，改用过期写入: {e}")
+            for item in cookies:
+                page.context.add_cookies([{
+                    "name": "s_v_web_id",
+                    "value": "",
+                    "domain": item.get("domain") or ".tiktok.com",
+                    "path": item.get("path") or "/",
+                    "expires": 0,
+                }])
+        left = self.get_target_cookies(page)
+        if left:
+            log_warn(
+                "cookie",
+                f"清除后仍有 s_v_web_id {_cookie_value_log(left[0])}"
+            )
+            return False
+        log_ok("cookie", f"已清除 s_v_web_id（{len(cookies)} 条，domain={domains}）")
+        return True
 
     def _save_fp_to_db(self, fp):
         if not fp:
@@ -510,6 +671,7 @@ class TikTokShopCreatorExtractor:
                 drag_el = el
                 break
         if not drag_el:
+            log_warn("captcha", f"未找到滑块拖动按钮 | url={_page_url(page)}")
             return False
         box = drag_el.bounding_box()
         start_x = box['x'] + box['width'] / 2
@@ -517,6 +679,10 @@ class TikTokShopCreatorExtractor:
         track = self.generate_human_track(distance)
         if not track:
             track = [(distance, 0, 0.02)]
+        log_info(
+            "captcha",
+            f"开始拖滑块 {distance:.1f}px 起点=({start_x:.0f},{start_y:.0f}) 轨迹{len(track)}步"
+        )
         page.mouse.move(start_x, start_y)
         time.sleep(random.uniform(0.1, 0.3))
         for _ in range(random.randint(2, 4)):
@@ -534,7 +700,30 @@ class TikTokShopCreatorExtractor:
             time.sleep(interval)
         time.sleep(0.1)
         page.mouse.up()
+        log_ok("captcha", f"滑块已松开 | url={_page_url(page)}")
         return True
+
+    @staticmethod
+    def _captcha_state(page):
+        try:
+            return page.evaluate('''() => {
+                const img = document.getElementById('captcha-verify-image');
+                const box = document.querySelector('.captcha_verify_container');
+                const text = (document.body && document.body.innerText) || '';
+                const hasText = text.includes('Verify to continue:')
+                    || text.includes('验证后继续')
+                    || text.includes('验证以继续');
+                return {
+                    hasImg: !!(img),
+                    imgReady: !!(img && img.complete && img.naturalWidth > 0),
+                    hasBox: !!(box),
+                    hasText: hasText,
+                    title: document.title || ''
+                };
+            }''') or {}
+        except Exception as e:
+            log_warn("captcha", f"读取验证码状态失败: {e}")
+            return {}
 
     @staticmethod
     def is_captcha_success(page):
@@ -558,6 +747,7 @@ class TikTokShopCreatorExtractor:
                 return False
             refresh_btn = page.query_selector('a.secsdk_captcha_refresh')
             if refresh_btn:
+                log_info("captcha", "点击验证码刷新按钮")
                 refresh_btn.click(force=True)
             else:
                 clicked = page.evaluate('''() => {
@@ -588,7 +778,9 @@ class TikTokShopCreatorExtractor:
     def _open_business_page_if_blank(page, url):
         current_url = (page.url or "").rstrip("/")
         if current_url in ("", "about:blank", "chrome://new-tab-page"):
+            log_info("nav", f"空白页，打开 {_short_url(url)}")
             page.goto(url, wait_until="domcontentloaded", timeout=16000)
+            log_info("nav", f"空白页已打开 {_page_url(page)}")
 
     def _logout_partner_account(self, page):
         logout = page.locator('[starling-key="menu_user_log_out"]').first
@@ -614,14 +806,17 @@ class TikTokShopCreatorExtractor:
                     trigger = page.locator(sel).first
                     if trigger.count() == 0 or not trigger.is_visible():
                         continue
+                    log_info("login", f"尝试展开用户菜单 {sel}")
                     trigger.click(timeout=3000)
                     page.wait_for_timeout(500)
                     if logout_visible():
+                        log_ok("login", "用户菜单已展开，看到登出")
                         break
 
             if logout_visible():
+                log_info("login", "点击登出")
                 logout.click()
-                log_ok("login", "已点击登出")
+                log_ok("login", f"已点击登出 | url={_page_url(page)}")
                 page.wait_for_timeout(2000)
                 return
 
@@ -671,23 +866,20 @@ class TikTokShopCreatorExtractor:
             # 如果登录过期自动登录自动验证码进行验证
             wait_for_manual_login(page, url)
             try:
-                # 检查页面是否包含 "Verify to continue:"
-                has_string = page.evaluate('''() => {
-                    const body = document.body;
-                    if (!body) {
-                        return false;
-                    }
-                    return body.innerText.includes('Verify to continue:');
-                }''')
-                if has_string:
+                state = self._captcha_state(page)
+                has_captcha = bool(state.get("hasImg") or state.get("hasBox") or state.get("hasText"))
+                if has_captcha:
+                    log_info(
+                        "captcha",
+                        f"已检测到滑块 img={state.get('hasImg')} ready={state.get('imgReady')} "
+                        f"box={state.get('hasBox')} text={state.get('hasText')} | url={_page_url(page)}"
+                    )
                     try:
-                        has_image_loaded = page.evaluate('''() => {
-                            const img = document.getElementById('captcha-verify-image');
-                            return img && img.complete && img.naturalWidth > 0;
-                        }''')
-                        if has_image_loaded:
+                        if state.get("imgReady"):
+                            log_ok("captcha", "验证码图片已加载，开始识别")
                             return page  # 成功返回
                         else:
+                            log_warn("captcha", "滑块已出现，但验证码图片还没加载完")
                             if not self.refresh_captcha(page):
                                 failed += 1
                                 self._recover_wait_page_load(
@@ -703,15 +895,30 @@ class TikTokShopCreatorExtractor:
                         continue
                 else:
                     try:
+                        cookie = self.get_target_cookie(page)
+                        if cookie:
+                            log_info(
+                                "cookie",
+                                f"未见滑块，先删 s_v_web_id {_cookie_value_log(cookie)}"
+                            )
+                            self.delete_fp(page, cookie)
+                        else:
+                            log_info("cookie", "未见滑块，当前没有 s_v_web_id")
+                        log_info(
+                            "nav",
+                            f"未见滑块 title={state.get('title') or '-'} | url={_page_url(page)}，刷新创作者页"
+                        )
                         page.goto(url, wait_until="networkidle", timeout=16000)
+                        log_info("nav", f"刷新完成 {_page_url(page)}")
                     except Exception as e:
                         failed += 1
+                        log_warn("nav", f"刷新创作者页失败: {e}")
                         self._recover_wait_page_load(
                             page, failed, "页面仍未出现滑块验证码"
                         )
                         continue
             except Exception as e:
-                log_error("page", f"wait_page_load 异常: {e}")
+                log_error("page", f"wait_page_load 异常: {e} | url={_page_url(page)}")
                 time.sleep(2)
                 self.restart_browser()
                 # 继续循环，重新获取 page
@@ -734,13 +941,16 @@ class TikTokShopCreatorExtractor:
         need_clear_fp = True
         success = 0
         error_5005_hits = 0
+        log_info("task", f"开始采集 | headless={self.headless} url={_short_url(url)}")
         self._open_business_page_if_blank(page, url)
         # 如果登录过期自动登录自动验证码进行验证
         wait_for_manual_login(page, url)
         try:
+            log_info("nav", f"打开创作者页 {_short_url(url)}")
             page.goto(url, wait_until="networkidle", timeout=16000)
-        except:
-            pass
+            log_info("nav", f"创作者页已打开 {_page_url(page)}")
+        except Exception as e:
+            log_warn("nav", f"打开创作者页超时或失败: {e} | url={_page_url(page)}")
         while True:
             page = self._ensure_browser_and_page()
             self._open_business_page_if_blank(page, url)
@@ -760,6 +970,7 @@ class TikTokShopCreatorExtractor:
                         continue
                     for attempt in range(3):
                         try:
+                            log_info("page", f"[5005] 重启浏览器 ({attempt + 1}/3)")
                             self.restart_browser()
                             page = self._ensure_browser_and_page()
                             self._open_business_page_if_blank(page, url)
@@ -799,11 +1010,19 @@ class TikTokShopCreatorExtractor:
                 need_clear_fp = False
                 cookie = self.get_target_cookie(page)
                 if cookie:
+                    log_info(
+                        "cookie",
+                        f"采集前清除旧 fp {_cookie_value_log(cookie)}"
+                    )
                     self.delete_fp(page, target_cookie=cookie)
+                else:
+                    log_info("cookie", "采集前未找到 s_v_web_id")
+            log_info("task", f"等待滑块验证码 | 已采集 {success} 条")
             page = self.wait_page_load(url)
             distance_raw = self.captcha.get_slider_distance(page)
             if distance_raw is None:
                 if not self.refresh_captcha(page):
+                    log_warn("captcha", "刷新失败，重启浏览器")
                     self.restart_browser()
                     page = self._ensure_browser_and_page()
                 need_clear_fp = True
@@ -811,10 +1030,13 @@ class TikTokShopCreatorExtractor:
             else:
                 css_distance = distance_raw * self.captcha.last_image_width_ratio
                 final_distance = css_distance + self.distance_offset
-                log_info("captcha", f"滑动距离 {final_distance:.2f}px")
+                log_info("captcha", f"滑动距离 {final_distance:.2f}px (识别={distance_raw} 偏移={self.distance_offset})")
                 time.sleep(1.2)
-                self.drag_slider(page, final_distance)
-                for _ in range(8):
+                dragged = self.drag_slider(page, final_distance)
+                if not dragged:
+                    log_warn("captcha", "滑块拖动未执行")
+                log_info("captcha", "等待滑块验证结果")
+                for check_i in range(8):
                     time.sleep(0.5)
                     if self.is_captcha_success(page):
                         log_ok("captcha", "滑块验证通过")
@@ -824,9 +1046,12 @@ class TikTokShopCreatorExtractor:
                             self._save_fp_to_db(fp)
 
                             success += 1
+                            log_ok("task", f"本轮已采集 {success} 条")
                             need_clear_fp = True
                             break
-                    elif _ == 7:
+                        log_warn("captcha", "验证通过但没拿到 s_v_web_id")
+                    elif check_i == 7:
+                        log_warn("captcha", "滑块验证未通过，准备刷新")
                         if not self.refresh_captcha(page):
                             self.restart_browser()
                             page = self._ensure_browser_and_page()
@@ -838,22 +1063,24 @@ class TikTokShopCreatorExtractor:
             gc.collect()
 
     def extract_from_url(self, url):
+        log_info("task", f"提取入口 | url={_short_url(url)}")
         page = self._ensure_browser_and_page()
         try:
             self._extract_single_url(page, url)
         except Exception as e:
-            log_error("task", f"提取中断: {e}")
+            log_error("task", f"提取中断: {e} | url={_page_url(page)}")
             traceback.print_exc()
         finally:
             try:
                 if self._page:
+                    log_info("browser", "本轮结束，关闭 page（Chrome 进程保留）")
                     self._page.close()
                     self._page = None
                 if self._context:
                     self._context.close()
                     self._context = None
-            except:
-                pass
+            except Exception as e:
+                log_warn("browser", f"关闭 page/context 失败: {e}")
             gc.collect()
             gc.collect()
 
@@ -874,6 +1101,7 @@ class TikTokShopCreatorExtractor:
             self.playwright = None
         self._context = None
         self._page = None
+        self._watched_pages.clear()
 
         if self.browser_process:
             pid = self.browser_process.pid
@@ -1068,7 +1296,13 @@ def main_loop():
 
     transfer = TikTokShopCreatorTransfer(extractor)
 
-    log_info("task", "调度已启动 | 库存检查 60s | 浏览器重启 1h")
+    log_info(
+        "task",
+        f"调度已启动 | HEADLESS={HEADLESS} PORT={BROWSER_PORT} "
+        f"PROXY={PROXY or '无'} | 库存检查 60s | 浏览器重启 1h"
+    )
+    if HEADLESS:
+        log_info("task", "无头模式：看不到窗口，浏览器跳转/点击/滑块都会打在这条控制台")
     last_restart = time.time()
     while True:
         try:

@@ -40,7 +40,7 @@ REM ========== 爬虫环境变量 ==========
 REM TABLE_CACHE_FP：fp 写入的 MySQL 表名；表不存在时由程序自动创建
 set "TABLE_CACHE_FP=cache_fp_pool"
 REM HEADLESS：是否无头启动 Chrome。1/true=不弹窗口，0/false=显示窗口
-set "HEADLESS=0"
+set "HEADLESS=1"
 REM PROXY：浏览器和接口请求共用的代理；留空则直连
 set "PROXY=http://127.0.0.1:7890"
 REM BROWSER_PORT：本机 Chrome 远程调试端口，Python 通过 CDP 连这个端口

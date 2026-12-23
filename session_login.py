@@ -59,6 +59,7 @@ OTP_ERROR_TEXT = "Verification code is expired or incorrect. Try again."
 SUCCESS_TEXT = "登录成功"
 _LOCK = threading.Lock()
 _LAST_FAILURE = 0.0
+_LAST_LOGIN_STATUS = None
 
 
 def log(level, tag, msg):
@@ -80,6 +81,23 @@ def log_warn(tag, msg):
 
 def log_error(tag, msg):
     log("ERROR", tag, msg)
+
+
+def _short_url(url, limit=160):
+    text = str(url or "").strip() or "about:blank"
+    cut = text.find("?")
+    if cut > 0:
+        text = text[:cut]
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "..."
+
+
+def _page_url(page):
+    try:
+        return _short_url(page.url)
+    except Exception:
+        return "unknown"
 
 
 class LoginError(RuntimeError):
@@ -163,6 +181,7 @@ class EmailService:
     def __enter__(self):
         """建立 TLS 加密的 IMAP 连接，以只读模式打开收件箱并返回邮箱服务实例。"""
         try:
+            log_info("mail", f"IMAP 连接 {self.host}:{self.port} 账号={self.username}")
             self.client = imaplib.IMAP4_SSL(
                 self.host, self.port,
                 ssl_context=ssl.create_default_context(),
@@ -172,6 +191,7 @@ class EmailService:
             status, _ = self.client.select("INBOX", readonly=True)
             if status != "OK":
                 raise LoginError("无法打开邮箱 INBOX")
+            log_ok("mail", "IMAP 已登录，收件箱只读打开")
             return self
         except Exception:
             self.__exit__(None, None, None)
@@ -197,7 +217,10 @@ class EmailService:
         """在截止时间前检查页面状态并轮询新增邮件，按发件人和主题筛选后返回唯一匹配的验证码。"""
         seen = set()
         poll = _positive_int("MAIL_POLL_SECONDS", 3)
+        log_info("mail", f"开始轮询验证码邮件 last_uid={last_uid} 间隔={poll}s")
         while time.monotonic() < deadline:
+            remain = max(0, int(deadline - time.monotonic()))
+            log_info("mail", f"检查新邮件 剩余 {remain}s")
             check_page()
             status, data = self.client.uid(
                 "search", None, "UID", f"{last_uid + 1}:*"
@@ -214,15 +237,19 @@ class EmailService:
                 if raw is None:
                     continue
                 message = email.message_from_bytes(raw, policy=policy.default)
-                if parseaddr(str(message.get("From", "")))[1].lower() != self.sender:
+                sender = parseaddr(str(message.get("From", "")))[1].lower()
+                subject = str(message.get("Subject", ""))
+                if sender != self.sender:
                     seen.add(uid)
                     continue
-                if self.subject not in str(message.get("Subject", "")).casefold():
+                if self.subject not in subject.casefold():
+                    log_info("mail", f"新邮件主题不匹配 uid={int(uid)} subject={subject[:80]}")
                     seen.add(uid)
                     continue
                 matches = list(self.pattern.finditer(_message_text(message)))
                 codes = {m.group(1) if m.lastindex else m.group() for m in matches}
                 if len(codes) == 1:
+                    log_ok("mail", f"已匹配到验证码邮件 uid={int(uid)}")
                     return codes.pop()
                 if len(codes) > 1:
                     raise LoginError("邮件包含多个候选验证码，请配置更精确的 MAIL_CODE_PATTERN")
@@ -344,24 +371,39 @@ def _wait_state(page, target_url, timeout, expect_otp):
     # 仅在本次登录的等待时限内检查页面元素。
     deadline = time.monotonic() + timeout
     success_notice = False
+    last_log = 0.0
+    expect = "验证码或登录成功" if expect_otp else "登录成功"
+    log_info("login", f"等待{expect} timeout={timeout}s | url={_page_url(page)}")
     while time.monotonic() < deadline:
         # _check_human_verification(page)
         if _signed_in(page, target_url):
+            log_ok("login", f"已跳转到 Partner | url={_page_url(page)}")
             return "success"
         host = _origin(page.url)
+        now = time.monotonic()
+        if now - last_log >= 3:
+            log_info(
+                "login",
+                f"等待中 host={host or '无'} url={_page_url(page)} "
+                f"剩余 {max(0, int(deadline - now))}s"
+            )
+            last_log = now
         if host not in (LOGIN_HOST, PARTNER_HOST):
-            raise LoginError("登录跳转到未知域名，自动登录停止")
+            raise LoginError(f"登录跳转到未知域名，自动登录停止 | url={_page_url(page)}")
         _check_login_error(page)
         if _has_text(page, SUCCESS_TEXT):
+            if not success_notice:
+                log_ok("login", "页面出现登录成功文案，等待跳转 Partner")
             success_notice = True
         if expect_otp and host == LOGIN_HOST and _visible(page, OTP_SELECTOR):
+            log_ok("login", "已出现邮箱验证码输入框")
             return "otp"
         if success_notice and host == PARTNER_HOST:
             return "success"
         page.wait_for_timeout(200)
     if success_notice:
         raise LoginError("页面提示登录成功，但未确认跳转到 TikTok Partner")
-    raise LoginError("等待登录弹窗或成功页面超时")
+    raise LoginError(f"等待登录弹窗或成功页面超时 | url={_page_url(page)}")
 
 
 def _fill_secret(page, selector, value):
@@ -369,6 +411,8 @@ def _fill_secret(page, selector, value):
     # 填写失败时隐藏可能包含凭据的底层异常。
     try:
         _check_login_origin(page)
+        field = "邮箱" if selector == USERNAME_SELECTOR else "密码" if selector == PASSWORD_SELECTOR else "验证码"
+        log_info("login", f"填写{field} | url={_page_url(page)}")
         _element(page, selector).fill(value)
     except ManualVerificationRequired:
         raise
@@ -472,10 +516,15 @@ def _capture_partner_info(page, url, timeout_ms=20000):
         target = url or page.url
         if not target or target in ("about:blank", "chrome://new-tab-page"):
             target = "https://partner.tiktokshop.com/affiliate-cmp/creator"
+        log_info("plugin", f"打开页面拦截 partner/info | {_short_url(target)}")
         page.goto(target, wait_until="domcontentloaded", timeout=timeout_ms)
         deadline = time.monotonic() + timeout_ms / 1000.0
         while time.monotonic() < deadline and captured["data"] is None:
             page.wait_for_timeout(250)
+        if captured["data"]:
+            log_ok("plugin", f"已捕获 partner/info | {_short_url(captured.get('url'))}")
+        else:
+            log_warn("plugin", f"超时未捕获 partner/info | url={_page_url(page)}")
     finally:
         try:
             page.remove_listener("response", on_response)
@@ -711,7 +760,7 @@ def _upsert_plugin_settings(row):
                 cursor.execute(
                     f"""
                     UPDATE `{TABLE_PLUGIN_SETTINGS}`
-                    SET cookies=%s, sid_tt=%s, upload_time=NOW()
+                    SET cookies=%s, sid_tt=%s, valid=1, upload_time=NOW()
                     WHERE organization=%s
                     """,
                     (row["cookies"], row["sid_tt"], organization),
@@ -721,7 +770,7 @@ def _upsert_plugin_settings(row):
                 cursor.execute(
                     f"""
                     UPDATE `{TABLE_PLUGIN_SETTINGS}`
-                    SET cookies=%s, sid_tt=%s, upload_time=NOW()
+                    SET cookies=%s, sid_tt=%s, valid=1, upload_time=NOW()
                     WHERE partner_user_id=%s
                     """,
                     (row["cookies"], row["sid_tt"], partner_user_id),
@@ -748,6 +797,7 @@ def _upsert_plugin_settings(row):
 
 def save_plugin_settings_after_login(page, url):
     """自动登录成功后，把当前账号 Cookie 写入该机构下每个国家的插件配置行。"""
+    log_info("plugin", f"登录后开始写入插件表 | url={_page_url(page)}")
     captured = {"url": None, "data": None}
     try:
         captured = _capture_partner_info(page, url)
@@ -771,29 +821,47 @@ def save_plugin_settings_after_login(page, url):
 
 def ensure_authorized_login(page, url):
     """复用传入的页面确认登录状态，在启用自动登录时串行执行登录并限制失败后的重试频率。"""
-    global _LAST_FAILURE
+    global _LAST_FAILURE, _LAST_LOGIN_STATUS
     if _origin(url) != PARTNER_HOST:
         raise LoginError("目标网址必须是 HTTPS TikTok Partner 官方站点")
     # _check_human_verification(page)
     if _signed_in(page, url):
+        if _LAST_LOGIN_STATUS != "signed_in":
+            log_ok("login", f"已处于登录状态 | url={_page_url(page)}")
+            _LAST_LOGIN_STATUS = "signed_in"
         return
+    log_warn("login", f"未登录，准备自动登录 | url={_page_url(page)}")
+    _LAST_LOGIN_STATUS = "need_login"
     if page.url == "about:blank":
+        log_info("nav", f"空白页，打开登录目标 {_short_url(url)}")
         page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        log_info("nav", f"已打开 {_page_url(page)}")
         # _check_human_verification(page)
         if _signed_in(page, url):
+            log_ok("login", f"打开目标页后已登录 | url={_page_url(page)}")
+            _LAST_LOGIN_STATUS = "signed_in"
             return
     # 页面跳转会保留原有的单点登录状态和返回地址。
     if _origin(page.url) == PARTNER_HOST:
         timeout = _positive_int("TIKTOK_LOGIN_TIMEOUT", 30)
         end = time.monotonic() + timeout
+        log_info("login", f"当前在 Partner，等待确认登录 timeout={timeout}s | url={_page_url(page)}")
+        last_log = 0.0
         while time.monotonic() < end:
             # _check_human_verification(page)
             if _signed_in(page, url):
+                log_ok("login", f"已确认登录 | url={_page_url(page)}")
+                _LAST_LOGIN_STATUS = "signed_in"
                 return
             if _origin(page.url) == LOGIN_HOST:
+                log_info("login", f"已跳到 SSO 登录页 | url={_page_url(page)}")
                 break
             if _origin(page.url) != PARTNER_HOST:
-                raise LoginError("检测到非预期跳转")
+                raise LoginError(f"检测到非预期跳转 | url={_page_url(page)}")
+            now = time.monotonic()
+            if now - last_log >= 3:
+                log_info("login", f"仍在 Partner 未确认登录 | url={_page_url(page)}")
+                last_log = now
             page.wait_for_timeout(250)
         else:
             raise LoginError("没有确认已登录，请检查页面跳转或登录状态")
@@ -805,13 +873,16 @@ def ensure_authorized_login(page, url):
     try:
         if _LAST_FAILURE and time.monotonic() - _LAST_FAILURE < 300:
             raise LoginError("上次登录失败，暂时停止重复尝试，请检查账号状态")
+        log_info("login", f"开始自动填写登录 | url={_page_url(page)}")
         try:
             _perform_login(page, url)
-        except Exception:
+        except Exception as e:
             _LAST_FAILURE = time.monotonic()
+            log_error("login", f"自动登录失败: {e} | url={_page_url(page)}")
             raise
         _LAST_FAILURE = 0.0
-        log_ok("login", "已确认登录成功")
+        _LAST_LOGIN_STATUS = "signed_in"
+        log_ok("login", f"已确认登录成功 | url={_page_url(page)}")
         try:
             save_plugin_settings_after_login(page, url)
         except Exception as e:
@@ -826,19 +897,25 @@ def _perform_login(page, url):
     username = _required("TIKTOK_USERNAME")
     password = _required("TIKTOK_PASSWORD")
     timeout = _positive_int("TIKTOK_LOGIN_TIMEOUT", 30)
+    log_info("login", f"当前在 SSO 登录页 账号={username} | url={_page_url(page)}")
     if _visible(page, OTP_SELECTOR):
         raise ManualVerificationRequired("已有邮箱验证弹窗，请先人工完成或关闭后重新发起登录")
+    log_info("login", "等待账号密码输入框出现")
     page.locator(USERNAME_SELECTOR).wait_for(state="visible", timeout=timeout * 1000)
     page.locator(PASSWORD_SELECTOR).wait_for(state="visible", timeout=timeout * 1000)
+    log_ok("login", "账号密码输入框已出现")
     _check_login_origin(page)
     with EmailService() as mailbox:
         # 点击登录会触发验证码邮件，点击前先记录收件箱中的最大 UID。
         last_uid = mailbox.latest_uid()
+        log_info("mail", f"点击登录前收件箱最大 UID={last_uid}")
         _fill_secret(page, USERNAME_SELECTOR, username)
         _fill_secret(page, PASSWORD_SELECTOR, password)
         _check_login_origin(page)
+        log_info("login", "点击登录按钮")
         _element(page, LOGIN_BUTTON_SELECTOR).click(timeout=timeout * 1000)
         state = _wait_state(page, url, timeout, expect_otp=True)
+        log_info("login", f"点击登录后状态={state} | url={_page_url(page)}")
         if state == "success":
             return
         _check_login_origin(page)
@@ -850,6 +927,7 @@ def _perform_login(page, url):
             lambda: _check_login_origin(page),
             time.monotonic() + _positive_int("MAIL_TIMEOUT_SECONDS", 60)
         )
+        log_ok("login", "已从邮箱取到验证码，准备填写")
         _check_login_origin(page)
         _verify_mailbox(page, mailbox)
         _fill_secret(page, OTP_SELECTOR, code)
@@ -857,6 +935,7 @@ def _perform_login(page, url):
         modal = page.locator(VERIFY_MODAL_SELECTOR)
         verify = modal.get_by_role("button", name="登录", exact=True)
         _check_login_origin(page)
+        log_info("login", "点击验证弹窗登录")
         verify.click(timeout=timeout * 1000)
         _wait_state(page, url, timeout, expect_otp=False)
 
