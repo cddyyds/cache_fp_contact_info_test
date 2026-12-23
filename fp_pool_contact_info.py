@@ -613,16 +613,17 @@ class TikTokShopCreatorExtractor:
             self.mysql_fish.execute(sql, (fp,))
             log_ok("fp", f"已直接写入表 {TABLE_CACHE_FP}  fp={fp}")
         except Exception as e:
-            try:
-                requests.post(
-                    "https://datacrawl.domehappy.com/plugin_search_keyword/save_fp_active",
-                    json={'fp': fp, 'region': 'TH'},
-                    proxies=HTTP_PROXIES,
-                    timeout=60,
-                )
-                log_ok("fp", f"已通过接口兜底的方式写入表 {TABLE_CACHE_FP}  fp={fp}")
-            except Exception as e:
-                log_error("fp", f"接口兜底写入失败: {e}")
+            log_error("fp",f"写入表 {TABLE_CACHE_FP}失败  fp={fp}")
+            # try:
+            #     requests.post(
+            #         "https://datacrawl.domehappy.com/plugin_search_keyword/save_fp_active",
+            #         json={'fp': fp, 'region': 'TH'},
+            #         proxies=HTTP_PROXIES,
+            #         timeout=60,
+            #     )
+            #     log_ok("fp", f"已通过接口兜底的方式写入表 {TABLE_CACHE_FP}  fp={fp}")
+            # except Exception as e:
+            #     log_error("fp", f"接口兜底写入失败: {e}")
 
     @staticmethod
     def generate_human_track(distance, target_duration=1.6):
