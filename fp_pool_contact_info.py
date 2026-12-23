@@ -233,22 +233,26 @@ class CaptchaHandler:
 
     def get_slider_distance(self, page):
         try:
+            # 等待验证码加载完成
             if not self.wait_for_captcha_ready(page):
                 return None
+            # 获取验证码背景图片
             captcha_img = page.query_selector('#captcha-verify-image')
             if not captcha_img:
                 log_warn("captcha", "未找到 #captcha-verify-image")
                 return None
+            # 获取背景图片的位置及尺寸
             box = captcha_img.bounding_box()
             if not box:
                 log_warn("captcha", "验证码图片没有可点击区域")
                 return None
             log_info("captcha", f"截取验证码图 {box['width']:.0f}x{box['height']:.0f}")
+            # 截图并计算图片缩放比例
             img_bytes = captcha_img.screenshot()
             original_img = Image.open(io.BytesIO(img_bytes))
             original_width = original_img.size[0]
             self.last_image_width_ratio = box['width'] / original_width
-
+            # 获取滑块拼图元素
             slide_img = page.query_selector('.captcha_verify_img_slide')
             if not slide_img:
                 log_warn("captcha", "未找到滑块拼图 .captcha_verify_img_slide")
@@ -257,18 +261,22 @@ class CaptchaHandler:
             if not slide_box:
                 log_warn("captcha", "滑块拼图没有可点击区域")
                 return None
+            # 计算滑块所在的纵向区域
+            # 计算滑块拼图距离背景图片顶部的相对距离。
             offset_top = slide_box['y'] - box['y']
             slide_height = slide_box['height']
             track_height = int(slide_height) if slide_height > 0 else 68
+            # 计算图片裁剪范围
             top = max(0, int(offset_top))
             bottom = min(original_img.size[1], top + track_height)
             if bottom <= top:
                 log_warn("captcha", f"滑块轨道裁剪无效 top={top} bottom={bottom}")
                 return None
+            # crop((左边界, 上边界, 右边界, 下边界))
             track_region = (0, top, original_width, bottom)
             track_img = original_img.crop(track_region)
+            # 理解成黑盒子，通过图像识别器可以识别出目标位置以及识别置信度
             track_array = np.array(track_img)
-
             box_rect, confidence = self.recognizer.identify(source=track_array, show=False)
 
             del original_img, track_img, track_array
@@ -618,21 +626,27 @@ class TikTokShopCreatorExtractor:
 
     @staticmethod
     def generate_human_track(distance, target_duration=1.6):
+        # 处理特殊距离
         if distance <= 0:
             return []
         if distance < 5:
             return [(distance, 0, 0.02)]
+        # 计算计划移动多少步
         steps = max(25, min(60, int(distance / random.uniform(2.2, 3.5))))
+        # 计算时间间隔
         total_time = target_duration + random.uniform(-0.2, 0.6)
         base_interval = total_time / steps
+        # 划分移动阶段
         accel_ratio = random.uniform(0.25, 0.4)
         decel_ratio = random.uniform(0.3, 0.45)
         accel_end = int(steps * accel_ratio)
         decel_start = int(steps * (1 - decel_ratio))
         if decel_start <= accel_end:
             decel_start = accel_end + 1
+        # 初始化轨迹
         track = []
         current = 0
+        # 循环生成每一步数据
         for i in range(1, steps + 1):
             if i <= accel_end:
                 progress = i / accel_end
@@ -655,9 +669,12 @@ class TikTokShopCreatorExtractor:
                 current = distance
             y_jitter = random.uniform(-3.5 * min(1.0, step / 7.0), 3.5 * min(1.0, step / 7.0))
             interval = base_interval * random.uniform(0.7, 1.5)
+            # 将本次移动加入列表
             track.append((round(step, 2), round(y_jitter, 2), interval))
+            # 判断是否已经到达了目标
             if current >= distance:
                 break
+        # 检查累计距离
         total_x = sum(s[0] for s in track)
         if abs(total_x - distance) > 0.8:
             track.append((round(distance - total_x, 2), 0, base_interval * 0.4))
@@ -665,6 +682,7 @@ class TikTokShopCreatorExtractor:
 
     def drag_slider(self, page, distance):
         drag_el = None
+        # 查找滑块拖动按钮
         for sel in [".secsdk-captcha-drag-icon", "#secsdk-captcha-drag-wrapper", ".react-draggable"]:
             el = page.query_selector(sel)
             if el and el.bounding_box() and el.bounding_box()['width'] > 0:
@@ -673,9 +691,11 @@ class TikTokShopCreatorExtractor:
         if not drag_el:
             log_warn("captcha", f"未找到滑块拖动按钮 | url={_page_url(page)}")
             return False
+        # 计算按钮的中心位置
         box = drag_el.bounding_box()
         start_x = box['x'] + box['width'] / 2
         start_y = box['y'] + box['height'] / 2
+        # 生成移动轨迹
         track = self.generate_human_track(distance)
         if not track:
             track = [(distance, 0, 0.02)]
@@ -683,15 +703,20 @@ class TikTokShopCreatorExtractor:
             "captcha",
             f"开始拖滑块 {distance:.1f}px 起点=({start_x:.0f},{start_y:.0f}) 轨迹{len(track)}步"
         )
+        # 将鼠标移动到按钮位置
         page.mouse.move(start_x, start_y)
         time.sleep(random.uniform(0.1, 0.3))
+        # 鼠标在起始位置附近进行几次小范围移动。
         for _ in range(random.randint(2, 4)):
             page.mouse.move(start_x + random.uniform(-2, 2), start_y + random.uniform(-2, 2))
             time.sleep(0.01)
+        # 重新回到按钮中心
         page.mouse.move(start_x, start_y)
         time.sleep(0.1)
+        # 按下鼠标
         page.mouse.down()
         time.sleep(0.05)
+        # 按照轨迹执行拖动
         cur_x, cur_y = start_x, start_y
         for dx, dy, interval in track:
             cur_x += dx
@@ -699,6 +724,7 @@ class TikTokShopCreatorExtractor:
             page.mouse.move(cur_x, cur_y, steps=1)
             time.sleep(interval)
         time.sleep(0.1)
+        # 松开鼠标
         page.mouse.up()
         log_ok("captcha", f"滑块已松开 | url={_page_url(page)}")
         return True
@@ -790,18 +816,18 @@ class TikTokShopCreatorExtractor:
 
             if not logout_visible():
                 for sel in (
-                    'button[data-tid="m4b_dropdown_button"]',
-                    'button[data-uid^="headeruserinfo:dropdown.button"]',
-                    '[class*="userInfoDropdownButton"]',
-                    '[starling-key="profile_userinfo_partner_name"]',
-                    ".arco-avatar",
-                    "header .arco-avatar",
-                    'header [class*="avatar"]',
-                    "header img",
-                    '[class*="userAvatar"]',
-                    '[class*="UserAvatar"]',
-                    '[class*="headerRight"] [class*="user"]',
-                    '[class*="userInfo"]:not([class*="MenuItem"]):not([class*="userInfoMenu"])',
+                        'button[data-tid="m4b_dropdown_button"]',
+                        'button[data-uid^="headeruserinfo:dropdown.button"]',
+                        '[class*="userInfoDropdownButton"]',
+                        '[starling-key="profile_userinfo_partner_name"]',
+                        ".arco-avatar",
+                        "header .arco-avatar",
+                        'header [class*="avatar"]',
+                        "header img",
+                        '[class*="userAvatar"]',
+                        '[class*="UserAvatar"]',
+                        '[class*="headerRight"] [class*="user"]',
+                        '[class*="userInfo"]:not([class*="MenuItem"]):not([class*="userInfoMenu"])',
                 ):
                     trigger = page.locator(sel).first
                     if trigger.count() == 0 or not trigger.is_visible():
@@ -1030,7 +1056,8 @@ class TikTokShopCreatorExtractor:
             else:
                 css_distance = distance_raw * self.captcha.last_image_width_ratio
                 final_distance = css_distance + self.distance_offset
-                log_info("captcha", f"滑动距离 {final_distance:.2f}px (识别={distance_raw} 偏移={self.distance_offset})")
+                log_info("captcha",
+                         f"滑动距离 {final_distance:.2f}px (识别={distance_raw} 偏移={self.distance_offset})")
                 time.sleep(1.2)
                 dragged = self.drag_slider(page, final_distance)
                 if not dragged:
