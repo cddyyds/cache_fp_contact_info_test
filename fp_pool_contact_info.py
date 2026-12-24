@@ -368,17 +368,6 @@ class TikTokShopCreatorExtractor:
             return
         self._watched_pages.add(page_id)
 
-        def on_nav(frame):
-            try:
-                if frame != page.main_frame:
-                    return
-                log_info("nav", f"页面跳转 {_page_url(page)}")
-            except Exception:
-                pass
-
-        def on_load(*_args):
-            log_info("page", f"load 完成 {_page_url(page)}")
-
         def on_crash(*_args):
             log_error("page", "页面崩溃")
 
@@ -412,8 +401,6 @@ class TikTokShopCreatorExtractor:
             except Exception:
                 pass
 
-        page.on("framenavigated", on_nav)
-        page.on("load", on_load)
         page.on("crash", on_crash)
         page.on("pageerror", on_pageerror)
         page.on("console", on_console)
@@ -890,22 +877,20 @@ class TikTokShopCreatorExtractor:
         except Exception as e:
             log_error("login", f"退出登录失败: {e}")
 
-    def _recover_wait_page_load(self, page, failed, reason):
-        # 先判 5 的倍数再判 3，避免 15、30 次只删 Cookie 不重启
-        if failed % 5 == 0:
-            log_warn("recover", f"{reason} | 连续 {failed} 次，准备重启浏览器")
-            self.restart_browser()
-            return
+    def _recover_goto_fail(self, page, failed):
         if failed % 3 == 0:
             cookie = self.get_target_cookie(page)
             if cookie:
-                log_warn("recover", f"{reason} | 连续 {failed} 次，清除 Cookie s_v_web_id")
+                log_warn("recover", f"刷新失败 {failed} 次，清除 Cookie s_v_web_id")
                 self.delete_fp(page, target_cookie=cookie)
             else:
-                log_warn("recover", f"{reason} | 连续 {failed} 次，未找到 Cookie s_v_web_id")
+                log_warn("recover", f"刷新失败 {failed} 次，未找到 Cookie s_v_web_id")
+        elif failed % 5 == 0:
+            log_warn("recover", f"刷新失败 {failed} 次，准备重启浏览器")
+            self.restart_browser()
 
     def wait_page_load(self, url):
-        failed = 0
+        failed = 1
         while True:
 
             # 每次循环都获取最新的有效页面
@@ -931,55 +916,43 @@ class TikTokShopCreatorExtractor:
                     try:
                         if state.get("imgReady"):
                             log_ok("captcha", "验证码图片已加载，开始识别")
-                            return page  # 成功返回
+                            return page
                         else:
                             log_warn("captcha", "滑块已出现，但验证码图片还没加载完")
                             if not self.refresh_captcha(page):
                                 failed += 1
-                                self._recover_wait_page_load(
-                                    page, failed, "滑块验证码已出现，但验证码图片加载失败"
-                                )
                             time.sleep(2)
                     except Exception as e:
                         log_error("captcha", str(e))
                         failed += 1
-                        self._recover_wait_page_load(
-                            page, failed, "滑块验证码已出现，但验证码图片加载失败"
-                        )
+                        self._recover_goto_fail(page, failed)
                         continue
                 else:
                     try:
-                        cookie = self.get_target_cookie(page)
-                        if cookie:
-                            log_info(
-                                "cookie",
-                                f"未见滑块，先删 s_v_web_id {_cookie_value_log(cookie)}"
-                            )
-                            self.delete_fp(page, cookie)
-                        else:
-                            log_info("cookie", "未见滑块，当前没有 s_v_web_id")
                         log_info(
                             "nav",
-                            f"未见滑块 title={state.get('title') or '-'} | url={_page_url(page)}，刷新创作者页"
+                            f"未见滑块 title={state.get('title') or '-'} | "
+                            f"url={_page_url(page)}，刷新创作者页"
                         )
-                        page.goto(url, wait_until="domcontentloaded", timeout=16000)
+                        page.goto(url, wait_until="networkidle", timeout=12000)
                         log_info("nav", f"刷新完成 {_page_url(page)}")
                     except Exception as e:
-                        failed += 1
-                        log_warn("nav", f"刷新创作者页失败: {e}")
                         err = str(e)
-                        if "ERR_CONNECTION" in err or "Timeout" in err or _is_browser_error_page(page.url):
-                            self._recover_network(failed, "刷新创作者页网络失败")
-                        else:
-                            self._recover_wait_page_load(
-                                page, failed, "页面仍未出现滑块验证码"
+                        if "Timeout" in err:
+                            log_info(
+                                "nav",
+                                f"页面已打开，12s 内未达到 networkidle（仍有请求，不当失败）| "
+                                f"url={_page_url(page)}"
                             )
-                        continue
+                        else:
+                            log_warn("nav", f"刷新创作者页失败: {e}")
+                            failed += 1
+                            self._recover_goto_fail(page, failed)
+                            continue
             except Exception as e:
                 log_error("page", f"wait_page_load 异常: {e} | url={_page_url(page)}")
                 time.sleep(2)
                 self.restart_browser()
-                # 继续循环，重新获取 page
                 continue
 
     # -------------- 核心提取（含错误检测与稳健恢复） --------------
