@@ -946,9 +946,9 @@ class TikTokShopCreatorExtractor:
                             )
                         else:
                             log_warn("nav", f"刷新创作者页失败: {e}")
-                            failed += 1
-                            self._recover_goto_fail(page, failed)
-                            continue
+                        failed += 1
+                        self._recover_goto_fail(page, failed)
+                        continue
             except Exception as e:
                 log_error("page", f"wait_page_load 异常: {e} | url={_page_url(page)}")
                 time.sleep(2)
