@@ -813,6 +813,8 @@ class TikTokShopCreatorExtractor:
     def _recover_network(self, failed, reason):
         log_warn("recover", f"{reason} | 连续 {failed} 次")
         time.sleep(3)
+        if failed <= 0:
+            return
         if failed % 2 == 0:
             log_warn("recover", "网络连续失败，重启浏览器")
             self.restart_browser()
@@ -877,7 +879,9 @@ class TikTokShopCreatorExtractor:
         except Exception as e:
             log_error("login", f"退出登录失败: {e}")
 
-    def _recover_goto_fail(self, page, failed):
+    def _recover_goto_fail(self, page, failed, url=None):
+        if failed <= 0:
+            return
         if failed % 3 == 0:
             cookie = self.get_target_cookie(page)
             if cookie:
@@ -885,12 +889,25 @@ class TikTokShopCreatorExtractor:
                 self.delete_fp(page, target_cookie=cookie)
             else:
                 log_warn("recover", f"刷新失败 {failed} 次，未找到 Cookie s_v_web_id")
+            if url:
+                log_warn("recover", f"刷新失败 {failed} 次，刷新创作者页")
+                try:
+                    page.goto(url, wait_until="networkidle", timeout=12000)
+                    log_info("nav", f"恢复刷新完成 {_page_url(page)}")
+                except Exception as e:
+                    if "Timeout" in str(e):
+                        log_info(
+                            "nav",
+                            f"恢复刷新已打开，12秒内网络请求未进入空闲状态 | url={_page_url(page)}"
+                        )
+                    else:
+                        log_warn("nav", f"恢复刷新失败: {e} | url={_page_url(page)}")
         elif failed % 5 == 0:
             log_warn("recover", f"刷新失败 {failed} 次，准备重启浏览器")
             self.restart_browser()
 
     def wait_page_load(self, url):
-        failed = 1
+        failed = 0
         while True:
 
             # 每次循环都获取最新的有效页面
@@ -921,12 +938,14 @@ class TikTokShopCreatorExtractor:
                             log_warn("captcha", "滑块已出现，但验证码图片还没加载完")
                             if not self.refresh_captcha(page):
                                 failed += 1
+                                self._recover_goto_fail(page, failed, url)
+                                continue
                             time.sleep(2)
                     except Exception as e:
                         log_error("captcha", str(e))
                         failed += 1
-                    self._recover_goto_fail(page, failed)
-                    continue
+                        self._recover_goto_fail(page, failed, url)
+                        continue
                 else:
                     try:
                         log_info(
@@ -941,7 +960,7 @@ class TikTokShopCreatorExtractor:
                         if "Timeout" in err:
                             log_info(
                                 "nav",
-                                f"页面已打开，12秒内网络请求未进入空闲状态，继续执行 | url={_page_url(page)}"
+                                f"页面已打开，12秒内网络请求未进入空闲状态 | url={_page_url(page)}"
                             )
                         else:
                             log_warn("nav", f"刷新创作者页失败: {e}")
