@@ -925,8 +925,8 @@ class TikTokShopCreatorExtractor:
                     except Exception as e:
                         log_error("captcha", str(e))
                         failed += 1
-                        self._recover_goto_fail(page, failed)
-                        continue
+                    self._recover_goto_fail(page, failed)
+                    continue
                 else:
                     try:
                         log_info(
@@ -941,8 +941,7 @@ class TikTokShopCreatorExtractor:
                         if "Timeout" in err:
                             log_info(
                                 "nav",
-                                f"页面已打开，12s 内未达到 networkidle（仍有请求，不当失败）| "
-                                f"url={_page_url(page)}"
+                                f"页面已打开，12秒内网络请求未进入空闲状态，继续执行 | url={_page_url(page)}"
                             )
                         else:
                             log_warn("nav", f"刷新创作者页失败: {e}")
@@ -950,7 +949,7 @@ class TikTokShopCreatorExtractor:
                         self._recover_goto_fail(page, failed)
                         continue
             except Exception as e:
-                log_error("page", f"wait_page_load 异常: {e} | url={_page_url(page)}")
+                log_error("page", f"等待页面加载异常: {e} | url={_page_url(page)}")
                 time.sleep(2)
                 self.restart_browser()
                 continue
