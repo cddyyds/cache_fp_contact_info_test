@@ -42,7 +42,7 @@ set "TABLE_CACHE_FP=cache_fp_pool"
 REM HEADLESS：是否无头启动 Chrome。1/true=不弹窗口，0/false=显示窗口
 set "HEADLESS=1"
 REM PROXY：浏览器和接口请求共用的代理；留空则直连
-set "PROXY=http://127.0.0.1:7890"
+set "PROXY=http://192.168.110.54:9961"
 REM BROWSER_PORT：本机 Chrome 远程调试端口，Python 通过 CDP 连这个端口
 set "BROWSER_PORT=9336"
 REM DB_HOST：MySQL 主机地址
